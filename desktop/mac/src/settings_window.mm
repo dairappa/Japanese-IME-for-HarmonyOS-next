@@ -136,7 +136,7 @@ NSString* pos_label(const UserDict::Entry& e) {
 - (NSButton*)check:(NSString*)title value:(bool*)v {
     NSButton* b = [NSButton checkboxWithTitle:title target:nil action:nil];
     b.state = *v ? NSControlStateValueOn : NSControlStateValueOff;
-    __weak typeof(self) weak = self;
+    __weak ShuntiSettingsController* weak = self;
     __weak NSButton* wb = b;
     [self on:b action:[weak, wb, v] {
         *v = wb.state == NSControlStateValueOn;
@@ -149,7 +149,7 @@ NSString* pos_label(const UserDict::Entry& e) {
     NSPopUpButton* p = [[NSPopUpButton alloc] init];
     [p addItemsWithTitles:items];
     [p selectItemAtIndex:sel];
-    __weak typeof(self) weak = self;
+    __weak ShuntiSettingsController* weak = self;
     __weak NSPopUpButton* wp = p;
     [self on:p action:[weak, wp, f] {
         f(int(wp.indexOfSelectedItem));
@@ -259,7 +259,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
 // ---------------------------------------------------------------- ユーザー辞書
 
 - (NSView*)dictView {
-    __weak typeof(self) weak = self;
+    __weak ShuntiSettingsController* weak = self;
     search_ = [[NSSearchField alloc] init];
     search_.placeholderString = @"読みか単語で探す";
     search_.delegate = self;
@@ -390,7 +390,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
 // ---------------------------------------------------------------- 学習
 
 - (NSView*)learnView {
-    __weak typeof(self) weak = self;
+    __weak ShuntiSettingsController* weak = self;
     NSPopUpButton* span = [[NSPopUpButton alloc] init];
     [span addItemsWithTitles:@[ @"10 分", @"1 時間", @"24 時間", @"7 日", @"30 日" ]];
     static const long long SECONDS[] = {600, 3600, 86400, 7 * 86400, 30 * 86400};
