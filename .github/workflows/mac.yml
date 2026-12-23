@@ -25,11 +25,12 @@ concurrency:
 
 jobs:
   core:
-    name: core (${{ matrix.arch }})
+    name: core (${{ matrix.arch }}, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { arch: arm64, os: macos-26 }
           - { arch: arm64, os: macos-15 }
           - { arch: x86_64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
