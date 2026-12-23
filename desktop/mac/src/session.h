@@ -4,6 +4,8 @@
 #import <Cocoa/Cocoa.h>
 #import <InputMethodKit/InputMethodKit.h>
 
+#include <memory>
+
 #include "../../core/composer.h"
 #include "keys.h"
 
@@ -25,10 +27,14 @@ public:
     void hide_panel();
 
 private:
-    void apply(Client client);
+    // replace = 入力中の文字で置き換える範囲 (確定の取り消し。ふつうは入力中の文字かカーソルの所)
+    void apply(Client client, NSRange replace = NSMakeRange(NSNotFound, NSNotFound));
+    bool undo(Client client);
+    bool reconvert(Client client);
+    void arm_live_wait();
     void update_panel(Client client);
     void click(int index, void (Composer::*select)(int));
-    u16 left_context(Client client) const;
+    u16 left_context(Client client, NSUInteger at) const;   // at より左の文
     NSRect line_rect(Client client, int index);
 
     Composer composer_;
@@ -38,6 +44,8 @@ private:
     u16 left_;                  // 打ち始めたときのカーソルの左の文
     Client client_ = nil;   // 候補の窓をクリックしたときに入れる先
     NSRect last_rect_ = NSZeroRect;
+    uint32_t romaji_version_ = 0;   // 反映したローマ字の表の版
+    std::shared_ptr<int> live_wait_ = std::make_shared<int>(0);   // 打つ手が止まるのを待つ番号 (打つたびに進める)
 };
 
 }  // namespace mac

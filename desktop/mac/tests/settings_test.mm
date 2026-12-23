@@ -1,0 +1,109 @@
+// 設定の窓の部品を動かして、settings.json と userdict.json に書かれるかを確かめる。
+//   SHUNTI_USER_DIR=<作業用> settings_test [窓の絵を書くフォルダ]
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+
+#include "../../core/settings.h"
+#include "../../core/store.h"
+#include "../src/settings_window.h"
+#include "../src/user_dir.h"
+
+using namespace shunti;
+
+static int failures = 0;
+static void check(const char* name, bool ok) {
+    printf("%s %s\n", ok ? "ok  " : "FAIL", name);
+    if (!ok) failures++;
+}
+
+// 部品を種類と表示で探す
+static NSView* find(NSView* v, Class k, NSString* title) {
+    if ([v isKindOfClass:k]) {
+        if ([v isKindOfClass:NSPopUpButton.class]) {
+            if ([[(NSPopUpButton*)v itemTitles] containsObject:title]) return v;
+        } else if ([v isKindOfClass:NSButton.class]) {
+            if ([[(NSButton*)v title] isEqualToString:title]) return v;
+        } else if ([v isKindOfClass:NSTextField.class]) {
+            if ([[(NSTextField*)v placeholderString] isEqualToString:title]) return v;
+        } else if (!title) {
+            return v;
+        }
+    }
+    for (NSView* s in v.subviews)
+        if (NSView* r = find(s, k, title)) return r;
+    return nil;
+}
+
+static void choose(NSView* root, NSString* item) {
+    NSPopUpButton* p = (NSPopUpButton*)find(root, NSPopUpButton.class, item);
+    [p selectItemWithTitle:item];
+    [p sendAction:p.action to:p.target];
+}
+
+int main(int argc, const char* argv[]) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        if (!getenv("SHUNTI_USER_DIR")) return 2;
+        const auto dir = mac::user_dir();
+        std::filesystem::remove(dir / "settings.json");
+        std::filesystem::remove(dir / "userdict.json");
+        ShuntiSettingsController* c = [[ShuntiSettingsController alloc] init];
+        NSTabView* tabs = c.tabs;
+
+        [tabs selectTabViewItemAtIndex:0];
+        NSView* v = tabs.selectedTabViewItem.view;
+        choose(v, @"軽量 (XS6)");
+        choose(v, @"打つ手が止まってから");
+        choose(v, @"，．");
+        choose(v, @"強め");
+        choose(v, @"7");
+        choose(v, @"ダーク");
+        [(NSButton*)find(v, NSButton.class, @"数字を全角で入力する") performClick:nil];
+        Settings s;
+        check("settings.json", load_settings(dir / "settings.json", s));
+        check("popups", s.model == "light" && s.live_display && s.live_wait && s.punct == 1 && s.typo_fix && s.typo_level == 2 &&
+                            s.page_size == 7 && s.theme == "dark");
+        check("checkbox", s.digits_fullwidth);
+        check("others keep default", s.live && s.space_fullwidth && s.latin_auto);
+
+        [tabs selectTabViewItemAtIndex:1];
+        v = tabs.selectedTabViewItem.view;
+        auto add = [&](NSString* r, NSString* w, NSString* pos) {
+            [(NSTextField*)find(v, NSTextField.class, @"読み (ひらがな)") setStringValue:r];
+            [(NSTextField*)find(v, NSTextField.class, @"単語") setStringValue:w];
+            [(NSPopUpButton*)find(v, NSPopUpButton.class, pos) selectItemWithTitle:pos];
+            [(NSButton*)find(v, NSButton.class, @"追加") performClick:nil];
+        };
+        add(@"ぞりちゃん", @"ゾリちゃん", @"人名");
+        add(@"ぐぐる", @"ググる", @"動詞 (五段)");
+        UserDict d(dir / "userdict.json");
+        d.refresh();
+        check("add words", d.entries().size() == 2 && d.entries()[0].word == u"ゾリちゃん" && d.entries()[0].pos == "person");
+        NSTableView* t = (NSTableView*)find(v, NSTableView.class, nil);
+        check("table shows words", t.numberOfRows == 2);
+        if (argc > 1) {   // 消す前に絵にする
+            for (NSInteger i = 0; i < tabs.numberOfTabViewItems; i++) {
+                [tabs selectTabViewItemAtIndex:i];
+                NSView* root = c.window.contentView;
+                [root layoutSubtreeIfNeeded];
+                NSBitmapImageRep* rep = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
+                [root cacheDisplayInRect:root.bounds toBitmapImageRep:rep];
+                [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                    writeToFile:[NSString stringWithFormat:@"%s/settings_%ld.png", argv[1], long(i)] atomically:YES];
+            }
+            [tabs selectTabViewItemAtIndex:1];
+        }
+        [t selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [(NSButton*)find(v, NSButton.class, @"選んだ語を削除") performClick:nil];
+        d.refresh();
+        check("remove word", d.entries().size() == 1 && t.numberOfRows == 1);
+
+        [tabs selectTabViewItemAtIndex:2];
+        [(NSButton*)find(tabs.selectedTabViewItem.view, NSButton.class, @"学習を一時的に止める") performClick:nil];
+        load_settings(dir / "settings.json", s);
+        check("private mode", s.private_mode && s.model == "light");
+        printf(failures ? "%d FAILED\n" : "all ok\n", failures);
+    }
+    return failures ? 1 : 0;
+}

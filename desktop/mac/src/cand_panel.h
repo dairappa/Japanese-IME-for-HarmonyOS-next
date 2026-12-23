@@ -3,6 +3,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "../../core/text.h"
@@ -27,6 +28,7 @@ public:
               std::function<void(int)> on_head);
     void hide(const void* owner);
     bool visible() const;
+    void set_theme(const std::string& theme);   // auto (macOS に合わせる)・light・dark
     NSView* view() const;   // 試験で絵にするため
 
 private:

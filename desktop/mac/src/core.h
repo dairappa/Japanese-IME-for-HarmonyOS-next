@@ -8,11 +8,11 @@
 #include "../../core/rephrase.h"
 #include "../../core/settings.h"
 #include "../../core/store.h"
+#include "user_dir.h"
 
 namespace shunti {
 namespace mac {
 
-std::filesystem::path user_dir();   // ~/Library/Application Support/shunti IME ($SHUNTI_USER_DIR があればそこ)
 std::filesystem::path data_dir();   // アプリの Contents/Resources ($SHUNTI_DATA_DIR があればそこ)
 
 struct Core {
@@ -29,6 +29,9 @@ struct Core {
     Core();
     void refresh_settings();   // settings.json が変わっていれば読み直して、変換エンジンに反映する
     void apply(Composer& c) const;
+    // ローマ字の表に足す綴り (設定のフォルダの romaji.tsv。綴り<TAB>かな、# の行は説明)。romaji_version は変わるたびに増える
+    const std::vector<std::pair<u16, u16>>& romaji() const { return romaji_; }
+    uint32_t romaji_version() const { return romaji_version_; }
 
 private:
     void use_model(const std::string& name);
@@ -39,6 +42,10 @@ private:
     size_t model_size_ = 0;
     std::string model_file_;
     bool applied_ = false;
+    void refresh_romaji();
+    std::vector<std::pair<u16, u16>> romaji_;
+    std::filesystem::file_time_type romaji_stamp_{};
+    uint32_t romaji_version_ = 0;
 };
 
 Core& core();   // 最初に呼んだときに開く (閉じない)

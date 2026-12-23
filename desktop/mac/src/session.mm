@@ -24,7 +24,8 @@ u16 to_u16(NSString* s) {
 
 char16_t single_char(NSString* s) { return s.length == 1 ? char16_t([s characterAtIndex:0]) : u'\0'; }
 
-const NSRange kNone = {NSNotFound, NSNotFound};   // 入力中の文字 (無ければカーソルの所) を置き換える
+const NSRange kNone = {NSNotFound, NSNotFound};   // 入力中の文字 (無ければ選んでいる文字かカーソルの所) を置き換える
+constexpr int64_t kLiveWaitMs = 200;              // ライブ変換の「遅延」: 最後の打鍵からこの時間だけ打たなければ変換する
 bool g_japanese = true;                           // 最後に選んだ入力の種類 (新しい入力欄の初めの値)
 
 }  // namespace
@@ -87,8 +88,15 @@ bool Session::key(NSEvent* event, Client client) {
     if (!composer_.composing()) {
         core().refresh_settings();
         core().apply(composer_);
+        if (romaji_version_ != core().romaji_version()) {
+            romaji_version_ = core().romaji_version();
+            composer_.reset_romaji();
+            for (const auto& [k, v] : core().romaji()) composer_.add_romaji(k, v);
+        }
         composer_.options.secure_field = IsSecureEventInputEnabled();   // パスワードの欄など: 打った文を残さない
     }
+    if (a == Action::Undo) return undo(client);
+    if (a == Action::Reconvert) return reconvert(client);
     if (!composer_.will_handle(ev)) {
         if (composer_.composing()) return true;   // アプリに渡すと、入力中の文字の外のカーソルが動く
         if (ev.key != Key::Char) {                // 何も打っていないときの Backspace・Enter・矢印: 文の流れに知らせる
@@ -98,10 +106,48 @@ bool Session::key(NSEvent* event, Client client) {
         }
         return false;
     }
-    if (!composer_.composing()) left_ = composer_.options.secure_field ? u16() : left_context(client);
+    if (!composer_.composing()) left_ = composer_.options.secure_field ? u16() : left_context(client, client.selectedRange.location);
     composer_.press(ev);
     if (!core().keep && composer_.calibrated()) core().keep = composer_.keep();
     apply(client);
+    arm_live_wait();
+    return true;
+}
+
+// 打つ手が止まったら、待っていたライブ変換をする
+void Session::arm_live_wait() {
+    const int n = ++*live_wait_;
+    if (!composer_.live_waiting()) return;
+    std::weak_ptr<int> alive = live_wait_;   // 待つ間に入力欄ごと無くなることがある
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kLiveWaitMs * int64_t(NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        auto p = alive.lock();
+        if (p && *p == n && client_ && composer_.flush_live()) apply(client_);
+    });
+}
+
+// 確定の取り消し: カーソルの直前が、確定したばかりの文のままのときだけ、読みに戻して変換し直す
+bool Session::undo(Client client) {
+    const u16 text = composer_.undoable().first;
+    const NSRange sel = client.selectedRange;
+    if (text.empty() || sel.location == NSNotFound || sel.length != 0 || sel.location < text.size()) return false;
+    const NSRange r = NSMakeRange(sel.location - text.size(), text.size());
+    if (to_u16([client attributedSubstringFromRange:r].string ?: @"") != text) return false;
+    left_ = left_context(client, r.location);
+    if (!composer_.undo_commit()) return false;
+    apply(client, r);
+    return true;
+}
+
+// 選んでいる文字を読みに戻して変換し直す。読みが分からない (ほかで入れた漢字) ときは何もしない
+bool Session::reconvert(Client client) {
+    const NSRange sel = client.selectedRange;
+    if (sel.location == NSNotFound || sel.length == 0 || sel.length > 256) return false;
+    const u16 text = to_u16([client attributedSubstringFromRange:sel].string ?: @"");
+    const u16 reading = text.size() == sel.length ? composer_.reading_of(text) : u16();
+    if (reading.empty()) return false;
+    left_ = left_context(client, sel.location);
+    if (!composer_.start_reconvert(reading, text)) return false;
+    apply(client, sel);
     return true;
 }
 
@@ -121,15 +167,14 @@ void Session::click(int index, void (Composer::*select)(int)) {
     apply(client);
 }
 
-u16 Session::left_context(Client client) const {
-    const NSRange sel = client.selectedRange;
-    if (sel.location == NSNotFound || sel.location == 0) return {};
-    const NSUInteger n = std::min<NSUInteger>(sel.location, CTX_LIMIT);
-    NSAttributedString* s = [client attributedSubstringFromRange:NSMakeRange(sel.location - n, n)];
+u16 Session::left_context(Client client, NSUInteger at) const {
+    if (at == NSNotFound || at == 0) return {};
+    const NSUInteger n = std::min<NSUInteger>(at, CTX_LIMIT);
+    NSAttributedString* s = [client attributedSubstringFromRange:NSMakeRange(at - n, n)];
     return s ? to_u16(s.string) : u16();
 }
 
-void Session::apply(Client client) {
+void Session::apply(Client client, NSRange replace) {
     applying_ = true;
     client_ = client;
     const u16 commit = composer_.take_commit();
@@ -159,7 +204,7 @@ void Session::apply(Client client) {
             pos = s.start + s.len;
         }
         put(pos, n, false);
-        [client setMarkedText:t selectionRange:NSMakeRange(NSUInteger(std::clamp(v.caret, 0, n)), 0) replacementRange:kNone];
+        [client setMarkedText:t selectionRange:NSMakeRange(NSUInteger(std::clamp(v.caret, 0, n)), 0) replacementRange:replace];
         marked_ = true;
     } else if (marked_) {
         [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:kNone];

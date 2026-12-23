@@ -1,0 +1,8 @@
+#!/bin/sh
+# 入れた後: 動いている前の版を止め、ログインしている人の入力ソースとして登録する
+pkill -x ShuntiIME
+user=$(stat -f %Su /dev/console)
+if [ -n "$user" ] && [ "$user" != root ]; then
+  launchctl asuser "$(id -u "$user")" sudo -u "$user" "/Library/Input Methods/ShuntiIME.app/Contents/MacOS/ShuntiIME" --register
+fi
+exit 0   # 登録できなくても、ログインし直せば一覧に出る

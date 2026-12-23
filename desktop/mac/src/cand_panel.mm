@@ -169,6 +169,12 @@ CandPanel::CandPanel() {
 NSView* CandPanel::view() const { return panel_.contentView; }
 bool CandPanel::visible() const { return panel_.visible; }
 
+void CandPanel::set_theme(const std::string& theme) {
+    panel_.appearance = theme == "light"  ? [NSAppearance appearanceNamed:NSAppearanceNameAqua]
+                        : theme == "dark" ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
+                                          : nil;
+}
+
 void CandPanel::show(const void* owner, const PanelContent& c, NSRect line, NSInteger level, std::function<void(int)> on_cand,
                      std::function<void(int)> on_head) {
     owner_ = owner;

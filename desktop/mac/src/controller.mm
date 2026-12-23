@@ -71,6 +71,24 @@ static void key_trace(NSEvent* event, NSString* app) {
     [super setValue:value forTag:tag client:sender];
 }
 
+// 入力メニューの項目
+- (NSMenu*)menu {
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@"shunti IME"];
+    [m addItemWithTitle:@"shunti IME の設定・ユーザー辞書…" action:@selector(showPreferences:) keyEquivalent:@""];
+    return m;
+}
+
+- (void)showPreferences:(id)sender {
+    NSURL* app = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Applications/ShuntiSettings.app"];
+    NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
+    c.activates = YES;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:app
+                                        configuration:c
+                                    completionHandler:^(NSRunningApplication*, NSError* e) {
+                                        if (e) NSLog(@"shunti: 設定を開けません: %@", e);
+                                    }];
+}
+
 - (id)composedString:(id)sender { return session_->composed(); }
 
 - (void)hidePalettes {

@@ -43,6 +43,12 @@ int main() {
     k = raw(0x29, 0, u':');
     k.ctrl = k.shift = true;
     check("ctrl+shift+;", classify(k, false, ev) == Action::ToRoman);
+    k = raw(0x0F, 0x12, u'R');
+    k.ctrl = k.shift = true;
+    check("ctrl+shift+r", classify(k, false, ev) == Action::Reconvert && classify(k, true, ev) != Action::Reconvert);
+    k = raw(0x33, 0x7F);
+    k.ctrl = true;
+    check("ctrl+delete", classify(k, false, ev) == Action::Undo && classify(k, true, ev) != Action::Undo);
     check("kana", classify(raw(0x68, 0), true, ev) == Action::ToJapanese);
     check("eisu", classify(raw(0x66, 0), true, ev) == Action::ToRoman);
     k = raw(0x00, 0xE5, u'a');

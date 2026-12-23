@@ -9,24 +9,14 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <sstream>
+
+#include "cand_panel.h"
 
 namespace fs = std::filesystem;
 
 namespace shunti {
 namespace mac {
-
-fs::path user_dir() {
-    fs::path d;
-    if (const char* e = getenv("SHUNTI_USER_DIR"); e && *e) {
-        d = e;
-    } else {
-        NSString* base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-        d = fs::path(base.fileSystemRepresentation) / "shunti IME";
-    }
-    std::error_code ec;
-    fs::create_directories(d, ec);
-    return d;
-}
 
 fs::path data_dir() {
     if (const char* e = getenv("SHUNTI_DATA_DIR"); e && *e) return e;
@@ -89,7 +79,28 @@ void Core::use_model(const std::string& name) {
     if (read_file(dir_ / "kkc_register.bin", t)) conv.set_register(t);
 }
 
+void Core::refresh_romaji() {
+    const fs::path p = user_dir() / "romaji.tsv";
+    std::error_code ec;
+    fs::file_time_type stamp = fs::last_write_time(p, ec);
+    if (ec) stamp = {};
+    if (stamp == romaji_stamp_) return;
+    std::string t;
+    if (!ec && !read_file(p, t)) return;   // 保存の途中で読めない: 次の打鍵でもう一度
+    romaji_stamp_ = stamp;
+    romaji_version_++;
+    romaji_.clear();
+    std::istringstream in(t);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t tab = line.find('\t');
+        if (line.empty() || line[0] == '#' || tab == std::string::npos) continue;
+        romaji_.emplace_back(from_utf8(line.substr(0, tab)), from_utf8(line.substr(tab + 1)));
+    }
+}
+
 void Core::refresh_settings() {
+    refresh_romaji();
     if (!settings.refresh() && applied_) return;
     applied_ = true;
     const Settings& s = settings.get();
@@ -99,6 +110,7 @@ void Core::refresh_settings() {
     conv.set_typo(s.typo_fix, typo_bias_of(s.typo_level));
     conv.set_ai_learn(s.ai_learn ? user_dir() / "ai_learn.bin" : fs::path());
     Composer::PAGE = s.page_size;
+    CandPanel::shared().set_theme(s.theme);
 }
 
 void Core::apply(Composer& c) const {
@@ -107,7 +119,7 @@ void Core::apply(Composer& c) const {
     o.live = s.live;
     o.live_commit = s.live_commit;
     o.live_display = s.live_display;
-    o.live_wait = false;    // 打つ手が止まるのを待つ変換はまだ (タイマーが要る)
+    o.live_wait = s.live_wait;
     o.cand_tree = false;    // 候補の木はまだ (候補の窓が描けない)
     o.rephrase = s.rephrase;
     o.proofread = s.proofread;

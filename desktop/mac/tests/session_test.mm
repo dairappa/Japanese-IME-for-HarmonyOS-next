@@ -20,6 +20,7 @@ using namespace shunti::mac;
 @property(nonatomic) NSRange markedSelection;
 @property(nonatomic) NSString* mode;
 @property(nonatomic) NSRect line;
+@property(nonatomic) NSRange selection;        // 文字を選んでいるとき (無ければ末尾)
 @end
 
 @implementation FakeClient
@@ -28,6 +29,7 @@ using namespace shunti::mac;
         _text = [NSMutableString string];
         _marked = [[NSAttributedString alloc] init];
         _line = NSMakeRect(200, 500, 1, 20);
+        _selection = NSMakeRange(NSNotFound, 0);
     }
     return self;
 }
@@ -36,10 +38,13 @@ using namespace shunti::mac;
     _marked = [[NSAttributedString alloc] init];
 }
 - (void)setMarkedText:(id)s selectionRange:(NSRange)sel replacementRange:(NSRange)r {
+    if (r.location == NSNotFound && _selection.location != NSNotFound) r = _selection;
+    if (r.location != NSNotFound) [_text deleteCharactersInRange:r];   // 置き換える文は消える (試験では末尾の文だけ)
+    _selection = NSMakeRange(NSNotFound, 0);
     _marked = [s isKindOfClass:NSAttributedString.class] ? s : [[NSAttributedString alloc] initWithString:s];
     _markedSelection = sel;
 }
-- (NSRange)selectedRange { return NSMakeRange(_text.length, 0); }
+- (NSRange)selectedRange { return _selection.location != NSNotFound ? _selection : NSMakeRange(_text.length, 0); }
 - (NSAttributedString*)attributedSubstringFromRange:(NSRange)r {
     if (NSMaxRange(r) > _text.length) return nil;
     return [[NSAttributedString alloc] initWithString:[_text substringWithRange:r]];
@@ -166,6 +171,49 @@ int main(int argc, const char* argv[]) {
                                        windowNumber:v.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0]];
             d.enter();
             same("click selects first", d.take(), first);
+        }
+        {
+            Driver d;   // 確定の取り消し・再変換
+            d.type("kikai ");
+            d.enter();
+            NSString* before = [d.c.text copy];
+            check("undo eaten", d.press(kVK_Delete, @"\x7f", NSEventModifierFlagControl));
+            check("undo removes text", d.c.text.length == 0 && d.c.marked.length > 0, d.c.marked.string);
+            d.enter();
+            same("undo then commit", d.c.text, before);
+            [d.c.text appendString:@"。"];
+            check("undo passes after edit", !d.press(kVK_Delete, @"\x7f", NSEventModifierFlagControl));
+            d.c.text = [before mutableCopy];
+            d.c.selection = NSMakeRange(0, before.length);
+            const auto cs = NSEventModifierFlagControl | NSEventModifierFlagShift;
+            check("reconvert eaten", d.press(kVK_ANSI_R, @"\x12", cs, @"R"));
+            d.type(" ");
+            check("reconvert next", d.c.text.length == 0 && ![d.c.marked.string isEqualToString:before], d.c.marked.string);
+            d.press(kVK_Escape, @"\x1b");
+            d.s.finish(d.client());
+            d.c.text = [@"麒麟" mutableCopy];
+            d.c.selection = NSMakeRange(0, 2);
+            check("reconvert unknown passes", !d.press(kVK_ANSI_R, @"\x12", cs, @"R"));
+        }
+        {
+            Driver d;   // ローマ字の表に足す・設定の読み直し・ライブ変換の遅延
+            shunti::write_file_atomic(user_dir() / "romaji.tsv", "# 説明\nqa\tきゃん\n");
+            shunti::Settings s;
+            s.punct = 1;
+            s.live_display = s.live_wait = true;
+            shunti::save_settings(user_dir() / "settings.json", s);
+            d.type("qa,");
+            same("romaji.tsv and punct", d.c.marked.string, @"きゃん，");
+            d.s.finish(d.client());
+            d.take();
+            d.type("kyouhaiitenki");
+            same("live waits", d.c.marked.string, @"きょうはいいてんき");
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+            same("live after wait", d.c.marked.string, @"今日はいい天気");
+            d.enter();
+            same("live commit", d.take(), @"今日はいい天気");
+            std::filesystem::remove(user_dir() / "romaji.tsv");
+            shunti::save_settings(user_dir() / "settings.json", shunti::Settings());
         }
         {
             Driver d;   // 画面の下の端では、候補の窓を字の上に出す

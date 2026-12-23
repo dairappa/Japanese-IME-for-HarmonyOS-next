@@ -55,7 +55,7 @@ jobs:
           app=desktop/build/mac/ShuntiIME.app
           lipo "$app/Contents/MacOS/ShuntiIME" -verify_arch arm64 x86_64
           plutil -lint "$app/Contents/Info.plist"
-          codesign --verify --strict --verbose=2 "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
       - name: 試験
         run: |
           uname -m && sysctl -n machdep.cpu.brand_string
@@ -64,6 +64,11 @@ jobs:
         run: |
           desktop/mac/install.sh
           desktop/mac/uninstall.sh
+      - name: 配る形 (.pkg) にして入れられるか
+        run: |
+          desktop/mac/package.sh
+          sudo installer -pkg desktop/build/mac/shunti-ime-mac-*.pkg -target /
+          codesign --verify --deep --strict "/Library/Input Methods/ShuntiIME.app"
       - name: 候補の窓の絵
         if: always()
         uses: actions/upload-artifact@v4

@@ -67,6 +67,15 @@ set_source_files_properties(resources/ja.lproj/InfoPlist.strings PROPERTIES MACO
 set_source_files_properties(resources/en.lproj/InfoPlist.strings PROPERTIES MACOSX_PACKAGE_LOCATION Resources/en.lproj)
 set_target_properties(ShuntiIME PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in)
 
+# 設定アプリ (ShuntiIME.app の中に入れる。入力メニューから開く)
+add_library(shunti_settings STATIC src/settings_window.mm)
+target_compile_options(shunti_settings PUBLIC $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -Wall)
+target_link_libraries(shunti_settings PUBLIC shunti_core "-framework Cocoa" "-framework UniformTypeIdentifiers")
+add_executable(ShuntiSettings MACOSX_BUNDLE src/settings_main.mm icons/shunti.icns)
+target_link_libraries(ShuntiSettings PRIVATE shunti_settings)
+set_target_properties(ShuntiSettings PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/SettingsInfo.plist.in)
+add_dependencies(ShuntiIME ShuntiSettings)
+
 # 辞書・モデル・表・ライセンスを入れて、最後に署名する (配る版の署名と公証は別に行う。これは手元で動かすための仮の署名)
 set(DATA)
 foreach(f ${RAWFILE}/kkc_lex.bin ${RAWFILE}/kkc_model.bin ${RAWFILE}/kkc_variants.tsv ${RAWFILE}/kkc_register.bin
@@ -82,6 +91,9 @@ string(REPLACE "(Windows 版)" "(Mac 版)" LICENSE_TEXT "${LICENSE_TEXT}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt "${LICENSE_TEXT}")
 add_custom_command(TARGET ShuntiIME POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DATA} ${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Resources
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications
+  COMMAND ditto $<TARGET_BUNDLE_DIR:ShuntiSettings> $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications/ShuntiSettings.app
+  COMMAND codesign --force --sign - $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications/ShuntiSettings.app
   COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:ShuntiIME>
   VERBATIM)
 
@@ -91,3 +103,9 @@ target_link_libraries(session_test PRIVATE shunti_mac)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/shots)
 add_test(NAME session COMMAND session_test ${CMAKE_CURRENT_BINARY_DIR}/shots)
 set_tests_properties(session PROPERTIES ENVIRONMENT "SHUNTI_DATA_DIR=${RAWFILE};SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_session")
+
+# 設定の窓を動かす試験
+add_executable(settings_test tests/settings_test.mm)
+target_link_libraries(settings_test PRIVATE shunti_settings)
+add_test(NAME settings COMMAND settings_test ${CMAKE_CURRENT_BINARY_DIR}/shots)
+set_tests_properties(settings PROPERTIES ENVIRONMENT "SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_settings")

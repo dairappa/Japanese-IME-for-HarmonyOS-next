@@ -21,6 +21,8 @@ enum class Action {
     CommitAndPass,   // 入力中のものを確定してからアプリに渡す (Command つき)
     ToJapanese,      // かな
     ToRoman,         // 英数
+    Undo,            // 確定の取り消し (Control+Delete)。できなければアプリに渡す
+    Reconvert,       // 選んだ文字の再変換 (Control+Shift+R)。できなければアプリに渡す
 };
 
 // composing = 入力中か。キー割り当ては macOS の日本語入力 (ことえり) の型

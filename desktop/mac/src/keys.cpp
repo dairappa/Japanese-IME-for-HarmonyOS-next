@@ -95,7 +95,9 @@ Action classify(const RawKey& k, bool composing, KeyEvent& ev) {
         const char16_t c = lower(k.plain);
         if (c == u'j') return Action::ToJapanese;
         if (c == u';' || c == u':' || c == u'+') return Action::ToRoman;   // US の Shift+; は : 、JIS は +
+        if (c == u'r' && !composing) return Action::Reconvert;
     }
+    if (k.ctrl && !k.shift && !k.option && !composing && k.code == VK_Delete) return Action::Undo;
     ev.shift = k.shift;
     ev.ctrl = k.ctrl;
     ev.alt = k.option;
