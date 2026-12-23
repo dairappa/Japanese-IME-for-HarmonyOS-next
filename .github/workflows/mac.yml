@@ -1,4 +1,4 @@
-# Mac 版の共通部分のビルドと試験 (docs/MAC_PLAN.md のフェーズ 0)
+# Mac 版のビルドと試験 (docs/MAC_PLAN.md)
 name: mac
 
 on:
@@ -7,6 +7,7 @@ on:
       - 'desktop/core/**'
       - 'desktop/mac/**'
       - 'desktop/tests/core_test.cpp'
+      - 'desktop/windows/LICENSE.txt'
       - 'entry/src/main/cpp/**'
       - 'entry/src/main/resources/rawfile/kkc_*'
       - 'tools/ai_assets.json'
@@ -51,8 +52,22 @@ jobs:
         run: |
           cmake -S desktop/mac -B desktop/build/mac
           cmake --build desktop/build/mac -j "$(sysctl -n hw.ncpu)"
-          lipo desktop/build/mac/core_test -verify_arch arm64 x86_64
+          app=desktop/build/mac/ShuntiIME.app
+          lipo "$app/Contents/MacOS/ShuntiIME" -verify_arch arm64 x86_64
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$app"
       - name: 試験
         run: |
           uname -m && sysctl -n machdep.cpu.brand_string
           ctest --test-dir desktop/build/mac --verbose
+      - name: 入れて登録できるか
+        run: |
+          desktop/mac/install.sh
+          desktop/mac/uninstall.sh
+      - name: 候補の窓の絵
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ matrix.os }}
+          path: desktop/build/mac/shots
+          if-no-files-found: ignore

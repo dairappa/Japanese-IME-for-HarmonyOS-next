@@ -1,0 +1,215 @@
+#include "session.h"
+
+#import <Carbon/Carbon.h>
+
+#include <algorithm>
+
+#include "cand_panel.h"
+#include "core.h"
+
+namespace shunti {
+namespace mac {
+
+namespace {
+
+NSString* ns(const u16& s) {
+    return [NSString stringWithCharacters:reinterpret_cast<const unichar*>(s.data()) length:s.size()];
+}
+
+u16 to_u16(NSString* s) {
+    u16 out(s.length, u'\0');
+    if (!out.empty()) [s getCharacters:reinterpret_cast<unichar*>(out.data()) range:NSMakeRange(0, out.size())];
+    return out;
+}
+
+char16_t single_char(NSString* s) { return s.length == 1 ? char16_t([s characterAtIndex:0]) : u'\0'; }
+
+const NSRange kNone = {NSNotFound, NSNotFound};   // 入力中の文字 (無ければカーソルの所) を置き換える
+bool g_japanese = true;                           // 最後に選んだ入力の種類 (新しい入力欄の初めの値)
+
+}  // namespace
+
+Session::Session()
+    : composer_(core().conv.ok() ? &core().conv : nullptr, &core().learning, &core().dict), japanese_(g_japanese) {
+    Core& c = core();
+    composer_.flow = &c.flow;
+    composer_.set_style_log(&c.style);
+    composer_.set_rephrase(&c.synonyms, &c.proof);
+    composer_.set_context_provider([this] { return left_; });
+    c.apply(composer_);
+}
+
+Session::~Session() { hide_panel(); }
+
+void Session::activate() {
+    composer_.reset_history();
+    last_rect_ = NSZeroRect;
+}
+
+NSString* Session::composed() const { return ns(composer_.view().text); }
+
+void Session::hide_panel() { CandPanel::shared().hide(this); }
+
+void Session::set_japanese(bool on, Client client) {
+    g_japanese = on;
+    if (japanese_ == on) return;
+    if (!on) finish(client);
+    japanese_ = on;
+}
+
+bool Session::key(NSEvent* event, Client client) {
+    if (event.type != NSEventTypeKeyDown) return false;
+    const NSEventModifierFlags f = event.modifierFlags;
+    RawKey k;
+    k.code = event.keyCode;
+    k.ch = single_char(event.characters);
+    k.plain = single_char(event.charactersIgnoringModifiers);
+    k.shift = f & NSEventModifierFlagShift;
+    k.ctrl = f & NSEventModifierFlagControl;
+    k.option = f & NSEventModifierFlagOption;
+    k.command = f & NSEventModifierFlagCommand;
+    KeyEvent ev;
+    const Action a = classify(k, composer_.composing(), ev);
+    if (a == Action::ToJapanese || a == Action::ToRoman) {
+        const bool on = a == Action::ToJapanese;
+        set_japanese(on, client);
+        [client selectInputMode:on ? @"com.apple.inputmethod.Japanese" : @"com.apple.inputmethod.Roman"];   // メニューの表示も合わせる
+        return true;
+    }
+    if (!japanese_) return false;
+    switch (a) {
+        case Action::Pass: return false;
+        case Action::Swallow: return true;
+        case Action::CommitAndPass: finish(client); return false;
+        default: break;
+    }
+
+    if (!composer_.composing()) {
+        core().refresh_settings();
+        core().apply(composer_);
+        composer_.options.secure_field = IsSecureEventInputEnabled();   // パスワードの欄など: 打った文を残さない
+    }
+    if (!composer_.will_handle(ev)) {
+        if (composer_.composing()) return true;   // アプリに渡すと、入力中の文字の外のカーソルが動く
+        if (ev.key != Key::Char) {                // 何も打っていないときの Backspace・Enter・矢印: 文の流れに知らせる
+            const bool had = !composer_.view().post.empty();
+            composer_.passthrough(ev);
+            if (had) apply(client);
+        }
+        return false;
+    }
+    if (!composer_.composing()) left_ = composer_.options.secure_field ? u16() : left_context(client);
+    composer_.press(ev);
+    if (!core().keep && composer_.calibrated()) core().keep = composer_.keep();
+    apply(client);
+    return true;
+}
+
+void Session::finish(Client client) {
+    if (applying_) return;
+    if (composer_.composing()) {
+        composer_.finish();
+        apply(client);
+    }
+    hide_panel();
+}
+
+void Session::click(int index, void (Composer::*select)(int)) {
+    Client client = client_;
+    if (!client) return;
+    (composer_.*select)(index);
+    apply(client);
+}
+
+u16 Session::left_context(Client client) const {
+    const NSRange sel = client.selectedRange;
+    if (sel.location == NSNotFound || sel.location == 0) return {};
+    const NSUInteger n = std::min<NSUInteger>(sel.location, CTX_LIMIT);
+    NSAttributedString* s = [client attributedSubstringFromRange:NSMakeRange(sel.location - n, n)];
+    return s ? to_u16(s.string) : u16();
+}
+
+void Session::apply(Client client) {
+    applying_ = true;
+    client_ = client;
+    const u16 commit = composer_.take_commit();
+    if (!commit.empty()) {
+        [client insertText:ns(commit) replacementRange:kNone];
+        marked_ = false;
+    }
+    const View& v = composer_.view();
+    if (!v.text.empty()) {
+        NSMutableAttributedString* t = [[NSMutableAttributedString alloc] initWithString:ns(v.text)];
+        const int n = int(v.text.size());
+        int clause = 0;
+        auto put = [&](int start, int end, bool focused) {
+            start = std::clamp(start, 0, n);
+            end = std::clamp(end, start, n);
+            if (end == start) return;
+            [t addAttributes:@{
+                NSUnderlineStyleAttributeName : @(focused ? NSUnderlineStyleThick : NSUnderlineStyleSingle),
+                NSMarkedClauseSegmentAttributeName : @(clause++),
+            }
+                       range:NSMakeRange(NSUInteger(start), NSUInteger(end - start))];
+        };
+        int pos = 0;
+        for (const Span& s : v.spans) {   // 選んでいる文節は太い下線、ほかは細い下線
+            put(pos, s.start, false);
+            put(s.start, s.start + s.len, s.kind == SpanKind::Focused);
+            pos = s.start + s.len;
+        }
+        put(pos, n, false);
+        [client setMarkedText:t selectionRange:NSMakeRange(NSUInteger(std::clamp(v.caret, 0, n)), 0) replacementRange:kNone];
+        marked_ = true;
+    } else if (marked_) {
+        [client setMarkedText:@"" selectionRange:NSMakeRange(0, 0) replacementRange:kNone];
+        marked_ = false;
+    }
+    update_panel(client);
+    applying_ = false;
+}
+
+// 入力中の文字の index 番目の字の、画面上の四角。取れなければ、最後に取れた位置 → マウスの所
+NSRect Session::line_rect(Client client, int index) {
+    for (int i : {index, 0}) {
+        NSRect r = NSZeroRect;
+        [client attributesForCharacterIndex:NSUInteger(i) lineHeightRectangle:&r];
+        if (r.size.height > 0 && (r.origin.x != 0 || r.origin.y != 0)) return last_rect_ = r;
+        if (index == 0) break;
+    }
+    if (last_rect_.size.height > 0) return last_rect_;
+    const NSPoint m = NSEvent.mouseLocation;
+    return NSMakeRect(m.x, m.y - 10, 1, 20);
+}
+
+void Session::update_panel(Client client) {
+    const View& v = composer_.view();
+    PanelContent c;
+    c.page_size = Composer::PAGE;
+    void (Composer::*head_select)(int) = &Composer::select_suggestion;
+    if (v.text.empty()) {
+        c.head = v.post;   // 確定した後の、文の流れの続き
+        c.head_label = @"続き Tab";
+        head_select = &Composer::select_post;
+    } else {
+        c.head = v.sugg;
+        c.head_sel = v.sugg_sel;
+        c.head_label = @"提案 Shift+↓";
+        if (v.cand_open) {
+            c.cands = v.cands;
+            c.notes = v.cand_notes;
+            c.sel = v.cand_sel;
+        }
+    }
+    if (c.cands.empty() && c.head.empty()) {
+        hide_panel();
+        return;
+    }
+    const NSInteger level = std::max<NSInteger>(NSPopUpMenuWindowLevel, NSInteger(client.windowLevel) + 1);
+    CandPanel::shared().show(this, c, line_rect(client, v.text.empty() ? 0 : v.anchor), level,
+                             [this](int i) { click(i, &Composer::select_candidate); },
+                             [this, head_select](int i) { click(i, head_select); });
+}
+
+}  // namespace mac
+}  // namespace shunti

@@ -1,0 +1,47 @@
+// 変換エンジン・学習・ユーザー辞書 (IMKit の IME は 1 つのプロセスで全部のアプリを受け持つので、プロセスに 1 つ)。
+#pragma once
+#include <filesystem>
+#include <string>
+
+#include "../../core/composer.h"
+#include "../../core/converter.h"
+#include "../../core/rephrase.h"
+#include "../../core/settings.h"
+#include "../../core/store.h"
+
+namespace shunti {
+namespace mac {
+
+std::filesystem::path user_dir();   // ~/Library/Application Support/shunti IME ($SHUNTI_USER_DIR があればそこ)
+std::filesystem::path data_dir();   // アプリの Contents/Resources ($SHUNTI_DATA_DIR があればそこ)
+
+struct Core {
+    Converter conv;
+    Learning learning;
+    UserDict dict;
+    SentenceFlow flow;
+    StyleLog style;
+    Synonyms synonyms;
+    Proofreader proof;
+    SettingsFile settings;
+    size_t keep = 0;   // 一度に変換する字数 (Composer::calibrate の結果。入力欄ごとに測り直さない)
+
+    Core();
+    void refresh_settings();   // settings.json が変わっていれば読み直して、変換エンジンに反映する
+    void apply(Composer& c) const;
+
+private:
+    void use_model(const std::string& name);
+    std::filesystem::path dir_;
+    const void* lex_ = nullptr;
+    size_t lex_size_ = 0;
+    const void* model_ = nullptr;
+    size_t model_size_ = 0;
+    std::string model_file_;
+    bool applied_ = false;
+};
+
+Core& core();   // 最初に呼んだときに開く (閉じない)
+
+}  // namespace mac
+}  // namespace shunti

@@ -1,0 +1,81 @@
+// IMKit とのつなぎ。入力欄ごとに 1 つ作られる。中身は Session。
+#import <Cocoa/Cocoa.h>
+#import <InputMethodKit/InputMethodKit.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+
+#include "core.h"
+#include "session.h"
+
+using namespace shunti::mac;
+
+// 調べる用: 設定のフォルダに key_trace.on があるときだけ、キーを押した・離した通知が届いたかを key_trace.txt に書く
+// (同時押しのかな配列に要る)。どのキーかは打った文が分かってしまうので書かない
+static bool key_trace_on() {
+    static const bool on = [] {
+        std::error_code ec;
+        return std::filesystem::exists(user_dir() / "key_trace.on", ec);
+    }();
+    return on;
+}
+
+static void key_trace(NSEvent* event, NSString* app) {
+    FILE* f = fopen((user_dir() / "key_trace.txt").c_str(), "a");
+    if (!f) return;
+    fprintf(f, "%.3f\t%s\t%s\n", event.timestamp, event.type == NSEventTypeKeyUp ? "up" : event.isARepeat ? "repeat" : "down",
+            app.UTF8String ?: "");
+    fclose(f);
+}
+
+@interface ShuntiInputController : IMKInputController
+@end
+
+@implementation ShuntiInputController {
+    std::unique_ptr<Session> session_;
+}
+
+- (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)inputClient {
+    if ((self = [super initWithServer:server delegate:delegate client:inputClient])) session_ = std::make_unique<Session>();
+    return self;
+}
+
+- (NSUInteger)recognizedEvents:(id)sender {
+    return NSEventMaskKeyDown | (key_trace_on() ? NSEventMaskKeyUp : 0);
+}
+
+- (BOOL)handleEvent:(NSEvent*)event client:(id)sender {
+    if (!event || !sender) return NO;   // 絵文字の一覧などから空で呼ばれることがある
+    if (key_trace_on() && (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp)) key_trace(event, [sender bundleIdentifier]);
+    return session_->key(event, sender);
+}
+
+- (void)activateServer:(id)sender {
+    [super activateServer:sender];
+    session_->activate();
+}
+
+- (void)deactivateServer:(id)sender {
+    session_->finish(sender ?: self.client);
+    [super deactivateServer:sender];
+}
+
+- (void)commitComposition:(id)sender {
+    session_->finish(sender ?: self.client);
+}
+
+- (void)setValue:(id)value forTag:(long)tag client:(id)sender {
+    if (tag == kTextServiceInputModePropertyTag && [value isKindOfClass:NSString.class])
+        session_->set_japanese(![value isEqualToString:@"com.apple.inputmethod.Roman"], sender ?: self.client);
+    [super setValue:value forTag:tag client:sender];
+}
+
+- (id)composedString:(id)sender { return session_->composed(); }
+
+- (void)hidePalettes {
+    session_->hide_panel();
+    [super hidePalettes];
+}
+
+@end

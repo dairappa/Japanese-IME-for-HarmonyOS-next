@@ -1,0 +1,39 @@
+// 候補の窓。IMKCandidates は使わず自分で描く (種類の添え字・提案の行・後で足す候補の木のため)。
+#pragma once
+#import <Cocoa/Cocoa.h>
+
+#include <functional>
+#include <vector>
+
+#include "../../core/text.h"
+
+namespace shunti {
+namespace mac {
+
+struct PanelContent {
+    std::vector<u16> cands, notes;   // 候補と、右に薄く添える種類
+    int sel = -1;                    // 選んでいる候補 (-1 = まだ選んでいない)
+    int page_size = 9;
+    std::vector<u16> head;           // 上に 1 行ずつ出すもの (提案・文の流れの続き)
+    int head_sel = -1;
+    NSString* head_label = nil;      // その見出し
+};
+
+class CandPanel {
+public:
+    static CandPanel& shared();   // 窓は 1 つを使い回す
+    // line = 入力中の字の画面上の四角 (原点は左下)。owner = 出した人 (hide で、ほかの人の窓を消さないため)
+    void show(const void* owner, const PanelContent& c, NSRect line, NSInteger level, std::function<void(int)> on_cand,
+              std::function<void(int)> on_head);
+    void hide(const void* owner);
+    bool visible() const;
+    NSView* view() const;   // 試験で絵にするため
+
+private:
+    CandPanel();
+    NSPanel* panel_;
+    const void* owner_ = nullptr;
+};
+
+}  // namespace mac
+}  // namespace shunti
