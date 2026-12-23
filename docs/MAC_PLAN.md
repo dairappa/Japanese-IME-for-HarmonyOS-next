@@ -26,7 +26,7 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 | 部分 | 方針 | 理由 |
 |---|---|---|
 | IME 本体 | Objective-C++（`IMKInputController` の派生） | C++ の `Composer` と `View` を直接扱える |
-| 設定画面 | SwiftUI の別アプリ。読み書きは C++ の `Settings`・`UserDict` を薄いつなぎで呼ぶ | `settings.json` の形を二重に持たない |
+| 設定画面 | Objective-C++（AppKit）の別アプリ。`ShuntiIME.app` の中に入れ、入力メニューから開く | C++ の `Settings`・`UserDict` をそのまま使える。SwiftUI は両対応のビルドを CMake の 1 回で済ませられないのでやめた |
 | プロセス | 1 つ。変換エンジン・学習・ユーザー辞書を共有し、入力欄ごとに `Composer` を持つ | IMKit の IME は 1 プロセスで全アプリを受け持つ。Windows 版の `shunti_host` に当たるものは要らない |
 | 候補の窓 | `NSPanel` で自作 | `IMKCandidates` ではツリー表示ができない。macOS 26 で表示が崩れるという第三者の報告もある（[IMKSwift](https://gitee.com/vChewing/IMKSwift)） |
 | 切り替え | 「英数」「かな」キーと入力メニュー | macOS の標準の操作に合わせる |
@@ -78,7 +78,11 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 - [ ] ターミナル
 - [ ] 「キーを離した」通知が届くか（`~/Library/Application Support/shunti IME/key_trace.on` を置くと、`key_trace.txt` に押した・離したの別だけを書く）
 
-左の文脈・候補のマウス選択・ダークモード・パスワード欄の扱いは、フェーズ 2 から前倒しで入れた。
+前倒しで入れたもの（CI の自動試験は合格。実際のアプリでは未確認）:
+
+- フェーズ 2: 左の文脈、候補のマウス選択、ダークモード、パスワード欄の扱い、ライブ変換の遅延
+- フェーズ 3: 設定画面、ユーザー辞書、学習の消去、モデルの切り替え、`.pkg` の作成（`desktop/mac/package.sh`。署名と公証は証明書が要るので未確認）
+- フェーズ 4: 再変換（Control+Shift+R）、確定の取り消し（Control+Delete）、ローマ字の追加（`romaji.tsv`）
 
 ### フェーズ 2: 普段使い
 
