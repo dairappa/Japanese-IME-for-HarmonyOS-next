@@ -1,6 +1,6 @@
 # Mac 版 対応計画
 
-状態: フェーズ 0 の途中（2026-12-23）。両対応のビルドと Intel での試験は済み、Apple Silicon での試験がまだ。
+状態: フェーズ 0 完了（2026-12-23）。次はフェーズ 1。
 
 Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core` と `entry/src/main/cpp/engine.cpp` をそのまま使い、macOS の InputMethodKit（IMKit）とのつなぎと画面を `desktop/mac/` に新しく書く。
 
@@ -16,7 +16,7 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 | 同（軽量モデル） | 311 件合格・3 件不一致 |
 | 8 かなの変換時間 | AVX2 あり 4.6 ms、なし 15.7 ms |
 
-- `KKC_NO_SIMD=1` は AVX2 を使わない汎用の経路。Apple Silicon もこの経路を通るが、コンパイラの作る命令が違うので、速さは実機で測る。
+- `KKC_NO_SIMD=1` は AVX2 を使わない汎用の経路。Apple Silicon もこの経路を通るが、コンパイラの作る命令が違うので、速さは別に測った（フェーズ 0 の結果）。
 - 軽量モデルの不一致は `space literal` の 3 件（「今日は」が「教派」になる）。試験は標準モデルを前提にしているため、Mac 固有の問題ではないとみている。
 - Windows 専用の分岐（`_WIN32`）には、それ以外の OS 向けのコードがすでにある。`ai_learn.h` には `__APPLE__` の分岐もある。
 - libc++（macOS の標準ライブラリ）でも、ビルドと試験が通る。
@@ -49,13 +49,17 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 - GitHub Actions の macOS で、ビルドと `core_test` を流す。
 - 完了の条件: 両方の CPU 向けにビルドでき、`core_test` が標準モデルで全件合格する。Apple Silicon の変換時間を記録する。
 
-結果（GitHub Actions、macOS 15、universal のビルド）:
+結果（universal のビルド、標準モデル。Intel は GitHub Actions の macOS 15、Apple Silicon は手元の Mac）:
 
 | 環境 | `core_test` | 8 かなの変換 | 16 かなの変換 |
 |---|---|---|---|
 | Intel（Core i7-8700B、AVX2 あり） | 合格 | 7.0 ms | 12.3 ms |
 | Intel（同、`KKC_NO_SIMD=1`） | 合格 | 21.5 ms | 36.4 ms |
-| Apple Silicon | 未実行（Mac の空き不足で打ち切り） | — | — |
+| Apple Silicon | 合格 | 2.8 ms | 5.5 ms |
+
+- Apple Silicon は専用の計算（NEON 版）なしで、AVX2 を使う Intel より速い。NEON 版は今は要らない。
+- GitHub Actions の Apple Silicon（macOS 15・26）は、空き不足で一度も動いていない。動くまでは手元の Mac で試す。
+- `core_test` の「typo correction lost when typing longer」は、遅い機械では落ちることがある。変換の速さに合わせて一度に変換する字数（`Composer::calibrate`）が減り、直しの候補が出なくなるため。
 
 ### フェーズ 1: 最小の IME
 
@@ -92,7 +96,6 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 |---|---|
 | カーソルの位置や左の文を正しく返さないアプリがある | フェーズ 1 で主なアプリを試す。位置が取れないときは、最後に取れた位置に出す |
 | キーを離した通知が安定して届かず、同時押しの配列が動かない | フェーズ 1 で試す。だめなら、フェーズ 4 は同時押しを使わない配列に絞る |
-| Apple Silicon で変換が遅い | フェーズ 0 で測る。足りなければ NEON 版の計算を足す |
 | 入れた後に再ログインが要る（[開発者フォーラムの報告](https://origin-devforums.apple.com/forums/tags/inputmethodkit)） | 導入の手順に書く |
 
 ## 未決のこと
@@ -101,6 +104,6 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 |---|---|---|
 | 配布方法 | App Store の外で、公証済みの `.pkg` を配る。[App Store では配れないようだという開発者の投稿](https://developer.apple.com/forums/thread/134115)がある（Apple の公式の見解ではない）。有料の Apple Developer Program への登録が要る | フェーズ 3 の前 |
 | 本家（`shuntilettuce` 版）との関係 | 取り込んでもらうなら、先に Issue で相談する。更新の確認先と配布元もこれで決まる | フェーズ 1 の前 |
-| 対応する macOS の下限 | macOS 13 | フェーズ 0 |
+| 対応する macOS の下限 | macOS 13（ビルドの指定は済み。macOS 13 での動作は未確認） | フェーズ 3 の前 |
 
 フェーズ 1 以降の動作確認には Mac 実機が要る。
