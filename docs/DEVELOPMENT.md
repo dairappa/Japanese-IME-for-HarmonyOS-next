@@ -62,6 +62,17 @@ powershell -ExecutionPolicy Bypass -File desktop\windows\package.ps1 -Version 0.
 
 `desktop/linux` にあります。Fcitx5 の入力メソッドのアドオンで、変換は Windows 版と同じ `desktop/core` を使います。ビルドと試験の手順は [desktop/linux/README.md](../desktop/linux/README.md) の「ソースからビルドする」へ。
 
+### Mac 版
+
+`desktop/mac` にあります。今あるのは共通部分のビルドと試験だけで、IME 本体はこれからです（[計画](./MAC_PLAN.md)）。Xcode の Command Line Tools と CMake が要ります。
+
+```bash
+python3 tools/fetch_ai_assets.py
+cmake -S desktop/mac -B desktop/build/mac
+cmake --build desktop/build/mac -j
+ctest --test-dir desktop/build/mac --output-on-failure
+```
+
 HarmonyOS 版のソースを正本として、Android 版に取り込むもの:
 
 - `node tools/gen_android_tables.mjs` — キーの配置・QWERTY・ローマ字・記号・絵文字・顔文字・決まり文句・色・差別語の除外・ライセンス表記を `android/app/src/main/assets/` に書き出す（HarmonyOS 版の表を直したら流し直す）

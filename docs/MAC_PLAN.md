@@ -1,12 +1,12 @@
 # Mac 版 対応計画
 
-状態: 計画（2026-12-23 作成、実装は未着手）。
+状態: フェーズ 0 の途中（2026-12-23）。両対応のビルドと Intel での試験は済み、Apple Silicon での試験がまだ。
 
 Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core` と `entry/src/main/cpp/engine.cpp` をそのまま使い、macOS の InputMethodKit（IMKit）とのつなぎと画面を `desktop/mac/` に新しく書く。
 
 ## 確かめたこと
 
-Linux 上の clang（x86-64）で試した結果。Mac 実機と Apple Silicon では何も確認していない。
+計画を作ったときに Linux 上の clang（x86-64）で試した結果。Mac での結果はフェーズ 0 に書く。
 
 | 項目 | 結果 |
 |---|---|
@@ -19,7 +19,7 @@ Linux 上の clang（x86-64）で試した結果。Mac 実機と Apple Silicon �
 - `KKC_NO_SIMD=1` は AVX2 を使わない汎用の経路。Apple Silicon もこの経路を通るが、コンパイラの作る命令が違うので、速さは実機で測る。
 - 軽量モデルの不一致は `space literal` の 3 件（「今日は」が「教派」になる）。試験は標準モデルを前提にしているため、Mac 固有の問題ではないとみている。
 - Windows 専用の分岐（`_WIN32`）には、それ以外の OS 向けのコードがすでにある。`ai_learn.h` には `__APPLE__` の分岐もある。
-- libc++（macOS の標準ライブラリ）でのビルドは試していない。フェーズ 0 で確かめる。
+- libc++（macOS の標準ライブラリ）でも、ビルドと試験が通る。
 
 ## 設計
 
@@ -48,6 +48,14 @@ Linux 上の clang（x86-64）で試した結果。Mac 実機と Apple Silicon �
 - `desktop/mac/CMakeLists.txt` を作り、共通部分と `core_test` を両方の CPU 向けにビルドする。最適化の指定は Android 版（`-O3 -ffp-contract=fast -fno-math-errno`）にそろえる。
 - GitHub Actions の macOS で、ビルドと `core_test` を流す。
 - 完了の条件: 両方の CPU 向けにビルドでき、`core_test` が標準モデルで全件合格する。Apple Silicon の変換時間を記録する。
+
+結果（GitHub Actions、macOS 15、universal のビルド）:
+
+| 環境 | `core_test` | 8 かなの変換 | 16 かなの変換 |
+|---|---|---|---|
+| Intel（Core i7-8700B、AVX2 あり） | 合格 | 7.0 ms | 12.3 ms |
+| Intel（同、`KKC_NO_SIMD=1`） | 合格 | 21.5 ms | 36.4 ms |
+| Apple Silicon | 未実行（Mac の空き不足で打ち切り） | — | — |
 
 ### フェーズ 1: 最小の IME
 
