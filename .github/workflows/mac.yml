@@ -1,0 +1,57 @@
+# Mac 版の共通部分のビルドと試験 (docs/MAC_PLAN.md のフェーズ 0)
+name: mac
+
+on:
+  push:
+    paths: &paths
+      - 'desktop/core/**'
+      - 'desktop/mac/**'
+      - 'desktop/tests/core_test.cpp'
+      - 'entry/src/main/cpp/**'
+      - 'entry/src/main/resources/rawfile/kkc_*'
+      - 'tools/ai_assets.json'
+      - 'tools/fetch_ai_assets.py'
+      - '.github/workflows/mac.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: core (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 辞書とモデルの控え
+        uses: actions/cache@v4
+        with:
+          path: |
+            entry/src/main/resources/rawfile/kkc_lex.bin
+            entry/src/main/resources/rawfile/kkc_model.bin
+            models
+          key: ai-assets-${{ hashFiles('tools/ai_assets.json') }}
+      - name: 辞書とモデルを取得
+        run: python3 tools/fetch_ai_assets.py
+      - name: ビルド (universal)
+        run: |
+          cmake -S desktop/mac -B desktop/build/mac
+          cmake --build desktop/build/mac -j "$(sysctl -n hw.ncpu)"
+          lipo desktop/build/mac/core_test -verify_arch arm64 x86_64
+      - name: 試験
+        run: |
+          uname -m && sysctl -n machdep.cpu.brand_string
+          ctest --test-dir desktop/build/mac --verbose
