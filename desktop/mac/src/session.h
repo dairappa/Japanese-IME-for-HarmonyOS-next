@@ -36,7 +36,7 @@ private:
     bool marked_ = false;       // 入力欄に入力中の文字を出している
     bool applying_ = false;     // 入力欄を触っている間に、アプリから確定を求められても入れ子にしない
     u16 left_;                  // 打ち始めたときのカーソルの左の文
-    __weak Client client_ = nil;   // 候補の窓をクリックしたときに入れる先
+    Client client_ = nil;   // 候補の窓をクリックしたときに入れる先
     NSRect last_rect_ = NSZeroRect;
 };
 

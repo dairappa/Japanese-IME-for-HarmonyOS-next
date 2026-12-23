@@ -64,14 +64,19 @@ powershell -ExecutionPolicy Bypass -File desktop\windows\package.ps1 -Version 0.
 
 ### Mac 版
 
-`desktop/mac` にあります。今あるのは共通部分のビルドと試験だけで、IME 本体はこれからです（[計画](./MAC_PLAN.md)）。Xcode の Command Line Tools と CMake が要ります。
+`desktop/mac` にあります。InputMethodKit の IME で、開発の途中です（[計画](./MAC_PLAN.md)）。Xcode の Command Line Tools と CMake が要ります。
 
 ```bash
 python3 tools/fetch_ai_assets.py
 cmake -S desktop/mac -B desktop/build/mac
 cmake --build desktop/build/mac -j
 ctest --test-dir desktop/build/mac --output-on-failure
+
+# 自分の ~/Library/Input Methods に入れて登録する (管理者の許可は要らない)。外すのは uninstall.sh
+desktop/mac/install.sh
 ```
+
+`session` の試験は、偽の入力欄にキーを送って確定した文と候補の窓を確かめます。候補の窓の絵は `desktop/build/mac/shots/` に出ます。
 
 HarmonyOS 版のソースを正本として、Android 版に取り込むもの:
 

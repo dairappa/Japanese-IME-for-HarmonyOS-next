@@ -1,6 +1,6 @@
 # Mac 版 対応計画
 
-状態: フェーズ 0 完了（2026-12-23）。次はフェーズ 1。
+状態: フェーズ 1 の途中（2026-12-23）。IME 本体を書き、CI の試験は合格。実際のアプリでの確認がまだ。
 
 Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core` と `entry/src/main/cpp/engine.cpp` をそのまま使い、macOS の InputMethodKit（IMKit）とのつなぎと画面を `desktop/mac/` に新しく書く。
 
@@ -58,7 +58,7 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 | Apple Silicon | 合格 | 2.8 ms | 5.5 ms |
 
 - Apple Silicon は専用の計算（NEON 版）なしで、AVX2 を使う Intel より速い。NEON 版は今は要らない。
-- GitHub Actions の Apple Silicon（macOS 15・26）は、空き不足で一度も動いていない。動くまでは手元の Mac で試す。
+- GitHub Actions の Mac は、空き不足でジョブが始まらないことがある。どれか 1 つでも動けば、両対応のビルドと試験は確かめられる。
 - `core_test` の「typo correction lost when typing longer」は、遅い機械では落ちることがある。変換の速さに合わせて一度に変換する字数（`Composer::calibrate`）が減り、直しの候補が出なくなるため。
 
 ### フェーズ 1: 最小の IME
@@ -66,6 +66,19 @@ Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core
 - キー入力、下線つきの入力中の表示、確定、番号つきの候補の窓。
 - かな配列に要る「キーを離した」通知が届くかを小さく試す。
 - 完了の条件: テキストエディット・Safari・Chrome・VS Code・ターミナルで日本語が打てる。
+
+進み具合:
+
+- [x] ビルド・署名・入力ソースの登録（CI、macOS 26）
+- [x] 偽の入力欄での変換・確定・英数とかなの切り替え・候補のクリック（CI）
+- [ ] テキストエディット
+- [ ] Safari
+- [ ] Chrome
+- [ ] VS Code
+- [ ] ターミナル
+- [ ] 「キーを離した」通知が届くか（`~/Library/Application Support/shunti IME/key_trace.on` を置くと、`key_trace.txt` に押した・離したの別だけを書く）
+
+左の文脈・候補のマウス選択・ダークモード・パスワード欄の扱いは、フェーズ 2 から前倒しで入れた。
 
 ### フェーズ 2: 普段使い
 
