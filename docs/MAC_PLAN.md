@@ -1,0 +1,98 @@
+# Mac 版 対応計画
+
+状態: 計画（2026-12-23 作成、実装は未着手）。
+
+Linux 版と同じ構成で作る。変換と入力の決まりは `desktop/core` と `entry/src/main/cpp/engine.cpp` をそのまま使い、macOS の InputMethodKit（IMKit）とのつなぎと画面を `desktop/mac/` に新しく書く。
+
+## 確かめたこと
+
+Linux 上の clang（x86-64）で試した結果。Mac 実機と Apple Silicon では何も確認していない。
+
+| 項目 | 結果 |
+|---|---|
+| 共通部分と `core_test` のビルド（`-O2 -std=c++17`） | 成功 |
+| `core_test`（標準モデル） | 314 件すべて合格 |
+| 同（標準モデル、`KKC_NO_SIMD=1`） | 314 件すべて合格 |
+| 同（軽量モデル） | 311 件合格・3 件不一致 |
+| 8 かなの変換時間 | AVX2 あり 4.6 ms、なし 15.7 ms |
+
+- `KKC_NO_SIMD=1` は AVX2 を使わない汎用の経路。Apple Silicon もこの経路を通るが、コンパイラの作る命令が違うので、速さは実機で測る。
+- 軽量モデルの不一致は `space literal` の 3 件（「今日は」が「教派」になる）。試験は標準モデルを前提にしているため、Mac 固有の問題ではないとみている。
+- Windows 専用の分岐（`_WIN32`）には、それ以外の OS 向けのコードがすでにある。`ai_learn.h` には `__APPLE__` の分岐もある。
+- libc++（macOS の標準ライブラリ）でのビルドは試していない。フェーズ 0 で確かめる。
+
+## 設計
+
+| 部分 | 方針 | 理由 |
+|---|---|---|
+| IME 本体 | Objective-C++（`IMKInputController` の派生） | C++ の `Composer` と `View` を直接扱える |
+| 設定画面 | SwiftUI の別アプリ。読み書きは C++ の `Settings`・`UserDict` を薄いつなぎで呼ぶ | `settings.json` の形を二重に持たない |
+| プロセス | 1 つ。変換エンジン・学習・ユーザー辞書を共有し、入力欄ごとに `Composer` を持つ | IMKit の IME は 1 プロセスで全アプリを受け持つ。Windows 版の `shunti_host` に当たるものは要らない |
+| 候補の窓 | `NSPanel` で自作 | `IMKCandidates` ではツリー表示ができない。macOS 26 で表示が崩れるという第三者の報告もある（[IMKSwift](https://gitee.com/vChewing/IMKSwift)） |
+| 切り替え | 「英数」「かな」キーと入力メニュー | macOS の標準の操作に合わせる |
+| キー割り当て | 既定を `kotoeri` 型にする。`Ctrl+Space` は外す | `kotoeri` 型は `core/settings.h` にある。`Ctrl+Space` は macOS の入力切り替えとぶつかる |
+| 左の文脈 | 入力欄から読む。読めなければ確定した文の履歴を使う | 履歴で代用する仕組みは `Composer` にある |
+
+保存先:
+
+- 設定・学習・ユーザー辞書: `~/Library/Application Support/shunti IME/`
+- 辞書の索引: `~/Library/Caches/shunti IME/`
+- 辞書とモデル: アプリの `Contents/Resources/`（標準の一式で約 101 MB）
+
+対象は macOS 13 以降、Apple Silicon と Intel の両対応（universal）を想定する。
+
+## 進め方
+
+### フェーズ 0: 土台
+
+- `desktop/mac/CMakeLists.txt` を作り、共通部分と `core_test` を両方の CPU 向けにビルドする。最適化の指定は Android 版（`-O3 -ffp-contract=fast -fno-math-errno`）にそろえる。
+- GitHub Actions の macOS で、ビルドと `core_test` を流す。
+- 完了の条件: 両方の CPU 向けにビルドでき、`core_test` が標準モデルで全件合格する。Apple Silicon の変換時間を記録する。
+
+### フェーズ 1: 最小の IME
+
+- キー入力、下線つきの入力中の表示、確定、番号つきの候補の窓。
+- かな配列に要る「キーを離した」通知が届くかを小さく試す。
+- 完了の条件: テキストエディット・Safari・Chrome・VS Code・ターミナルで日本語が打てる。
+
+### フェーズ 2: 普段使い
+
+- 左の文脈、文節の操作、候補のマウス選択、ライブ変換、ダークモード、複数画面。
+- パスワード欄では打った文を残さない（`secure_field`）。
+- アプリの切り替えと入力欄の移動で、入力中の文字を失わない。
+- 完了の条件: 開発者が常用できる。
+
+### フェーズ 3: 設定と配布
+
+- 設定画面、ユーザー辞書、学習の消去、モデルの切り替え。
+- `.pkg` の作成、署名、公証。ライセンス表記は Windows 版の `LICENSE.txt` をもとにする。
+- 更新の通知（`core/release_info`、タグは `mac-v`）。
+- 完了の条件: 新しい Mac に入れて使え、外す手順も確かめてある。試用版を公開する。
+
+### フェーズ 4: Windows 版に近づける
+
+- 候補のツリー表示、読みの帯、再変換、確定の取り消し、言い換えと校正の表示。
+- キー配列（AZIK・かな配列・親指シフトなど）。
+
+### 最初の版に入れないもの
+
+音声入力、クリップボード履歴、手書き。Windows 専用の実装が多いため、フェーズ 4 の後に改めて考える。
+
+## 主なリスク
+
+| リスク | 対応 |
+|---|---|
+| カーソルの位置や左の文を正しく返さないアプリがある | フェーズ 1 で主なアプリを試す。位置が取れないときは、最後に取れた位置に出す |
+| キーを離した通知が安定して届かず、同時押しの配列が動かない | フェーズ 1 で試す。だめなら、フェーズ 4 は同時押しを使わない配列に絞る |
+| Apple Silicon で変換が遅い | フェーズ 0 で測る。足りなければ NEON 版の計算を足す |
+| 入れた後に再ログインが要る（[開発者フォーラムの報告](https://origin-devforums.apple.com/forums/tags/inputmethodkit)） | 導入の手順に書く |
+
+## 未決のこと
+
+| 項目 | 案 | 期限 |
+|---|---|---|
+| 配布方法 | App Store の外で、公証済みの `.pkg` を配る。[App Store では配れないようだという開発者の投稿](https://developer.apple.com/forums/thread/134115)がある（Apple の公式の見解ではない）。有料の Apple Developer Program への登録が要る | フェーズ 3 の前 |
+| 本家（`shuntilettuce` 版）との関係 | 取り込んでもらうなら、先に Issue で相談する。更新の確認先と配布元もこれで決まる | フェーズ 1 の前 |
+| 対応する macOS の下限 | macOS 13 | フェーズ 0 |
+
+フェーズ 1 以降の動作確認には Mac 実機が要る。
