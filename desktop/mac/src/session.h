@@ -4,6 +4,7 @@
 #import <Cocoa/Cocoa.h>
 #import <InputMethodKit/InputMethodKit.h>
 
+#include <functional>
 #include <memory>
 
 #include "../../core/composer.h"
@@ -25,6 +26,8 @@ public:
     bool japanese() const { return japanese_; }
     NSString* composed() const;                // 入力中の文字
     void hide_panel();
+    // 「英数」の入力ソースを足していないとき、英数キーで ABC などに切り替える。切り替えたら true (無ければ自分の英数にする)
+    std::function<bool()> to_ascii;
 
 private:
     // replace = 入力中の文字で置き換える範囲 (確定の取り消し。ふつうは入力中の文字かカーソルの所)

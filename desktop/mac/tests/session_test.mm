@@ -173,6 +173,22 @@ int main(int argc, const char* argv[]) {
             same("click selects first", d.take(), first);
         }
         {
+            Driver d;   // 英数の入力ソースが無いとき: 確定して ABC などへ。戻ったらひらがなのまま
+            int called = 0;
+            bool switched = true;
+            d.s.to_ascii = [&] { called++; return switched; };
+            d.type("ka");
+            check("eisu to ABC", d.press(kVK_JIS_Eisu, @"") && called == 1);
+            same("eisu to ABC commits", d.take(), @"か");
+            d.type("ka");
+            same("japanese after ABC", d.c.marked.string, @"か");
+            switched = false;   // 英数の入力ソースがあるとき・切り替えられないとき
+            d.press(kVK_JIS_Eisu, @"");
+            d.take();
+            check("eisu own mode", called == 2 && !d.press(kVK_ANSI_K, @"k"));
+            d.press(kVK_JIS_Kana, @"");
+        }
+        {
             Driver d;   // 確定の取り消し・再変換
             d.type("kikai ");
             d.enter();

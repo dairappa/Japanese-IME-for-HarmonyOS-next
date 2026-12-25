@@ -73,6 +73,10 @@ bool Session::key(NSEvent* event, Client client) {
     const Action a = classify(k, composer_.composing(), ev);
     if (a == Action::ToJapanese || a == Action::ToRoman) {
         const bool on = a == Action::ToJapanese;
+        if (!on && to_ascii) {
+            finish(client);   // 切り替える前に、入力中の文字を確定する
+            if (to_ascii()) return true;   // 戻ってきたときは、ひらがなのまま
+        }
         set_japanese(on, client);
         [client selectInputMode:on ? @"com.apple.inputmethod.Japanese" : @"com.apple.inputmethod.Roman"];   // メニューの表示も合わせる
         return true;

@@ -1,4 +1,5 @@
 // IMKit とのつなぎ。入力欄ごとに 1 つ作られる。中身は Session。
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <InputMethodKit/InputMethodKit.h>
 
@@ -29,6 +30,19 @@ static void key_trace(NSEvent* event, NSString* app) {
     fclose(f);
 }
 
+// 「英数 (shunti IME)」が入力ソースに足されていなければ、英字のキー配列 (ABC など) に切り替える
+static bool select_ascii_layout() {
+    NSString* roman = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".Roman"];
+    NSArray* enabled = CFBridgingRelease(
+        TISCreateInputSourceList((__bridge CFDictionaryRef) @{(__bridge NSString*)kTISPropertyInputSourceID : roman}, false));
+    if (enabled.count > 0) return false;
+    TISInputSourceRef s = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    if (!s) return false;
+    const OSStatus e = TISSelectInputSource(s);
+    CFRelease(s);
+    return e == noErr;
+}
+
 @interface ShuntiInputController : IMKInputController
 @end
 
@@ -37,7 +51,10 @@ static void key_trace(NSEvent* event, NSString* app) {
 }
 
 - (instancetype)initWithServer:(IMKServer*)server delegate:(id)delegate client:(id)inputClient {
-    if ((self = [super initWithServer:server delegate:delegate client:inputClient])) session_ = std::make_unique<Session>();
+    if ((self = [super initWithServer:server delegate:delegate client:inputClient])) {
+        session_ = std::make_unique<Session>();
+        session_->to_ascii = select_ascii_layout;
+    }
     return self;
 }
 

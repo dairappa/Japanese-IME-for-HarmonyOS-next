@@ -16,7 +16,7 @@ ditto "$app" "$dest/ShuntiIME.app"
 "$dest/ShuntiIME.app/Contents/MacOS/ShuntiIME" --register || [ $? -eq 2 ]
 echo "入れました: $dest/ShuntiIME.app"
 if [ "$first" = 1 ]; then
-  echo "初めて入れたとき: システム設定 → キーボード → 入力ソースの「編集…」→「＋」から「ひらがな (shunti IME)」と「英数 (shunti IME)」の両方を足してください。"
-  echo "ひらがなは「日本語」の中にあります。英数がそこになければ「英語」の中を見てください。"
+  echo "初めて入れたとき: システム設定 → キーボード → 入力ソースの「編集…」→「＋」→「日本語」から「ひらがな (shunti IME)」を足してください。"
+  echo "「英数 (shunti IME)」は足さなくてもかまいません (英数キーで ABC などに切り替わります)。"
   echo "一覧に出なければ、ログアウトしてログインし直してください。"
 fi
