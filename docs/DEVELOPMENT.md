@@ -76,6 +76,8 @@ ctest --test-dir desktop/build/mac --output-on-failure
 desktop/mac/install.sh
 ```
 
+初めて入れたときは、「システム設定」→「キーボード」→「入力ソース」の「編集…」→「＋」→「日本語」から shunti IME を足します。一覧に出なければ、ログインし直してください（手元の Mac では、ログインし直すまで出ませんでした）。
+
 `session` の試験は、偽の入力欄にキーを送って確定した文と候補の窓を確かめます。候補の窓の絵は `desktop/build/mac/shots/` に出ます。
 
 HarmonyOS 版のソースを正本として、Android 版に取り込むもの:

@@ -8,9 +8,14 @@ dest="$HOME/Library/Input Methods"
 [ -d "$app" ] || { echo "$app がありません。先にビルドしてください" >&2; exit 1; }
 [ -f "$app/Contents/Resources/kkc_lex.bin" ] && [ -f "$app/Contents/Resources/kkc_model.bin" ] || {
   echo "辞書とモデルが入っていません。python3 tools/fetch_ai_assets.py のあと、cmake からやり直してください" >&2; exit 1; }
+first=1; [ ! -d "$dest/ShuntiIME.app" ] || first=0
 mkdir -p "$dest"
 pkill -x ShuntiIME || true   # 動いている前の版。次に使うときに macOS が新しい版を起動する
 rm -rf "$dest/ShuntiIME.app"
 ditto "$app" "$dest/ShuntiIME.app"
 "$dest/ShuntiIME.app/Contents/MacOS/ShuntiIME" --register || [ $? -eq 2 ]
 echo "入れました: $dest/ShuntiIME.app"
+if [ "$first" = 1 ]; then
+  echo "初めて入れたとき: システム設定 → キーボード → 入力ソースの「編集…」→「＋」→「日本語」から shunti IME を足してください。"
+  echo "一覧に出なければ、ログアウトしてログインし直してください。"
+fi
