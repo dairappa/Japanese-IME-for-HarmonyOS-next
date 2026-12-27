@@ -190,13 +190,12 @@ static void tree_text(const u16& t, TreeFont f, CGFloat x, CGFloat mid_y, NSColo
         tree_text(c.text, f, x, c.r.mid_y(), rgb(ink_on(fill)));
         if (gw > 0) tree_text(c.tag, TreeFont::Tiny, x + tw + 4, c.r.mid_y() + 1, rgb(ink_on(fill)));
     }
-    // 案内の字: 背景が無いので、地の色のふちどりを付けて読めるように
+    // 案内の字: 窓に背景が無いので、地の色を敷いて読めるように
     for (const TreeHint& h : tree_.hints) {
         const NSSize z = tree_text_size(h.text, TreeFont::Tiny);
-        const NSPoint at = NSMakePoint(h.cx - z.width / 2, h.y);
-        [ns(h.text) drawAtPoint:at withAttributes:@{NSFontAttributeName : tree_font(TreeFont::Tiny), NSStrokeColorAttributeName : rgb(back, 0.9),
-                                                    NSStrokeWidthAttributeName : @35}];
-        [ns(h.text) drawAtPoint:at withAttributes:@{NSFontAttributeName : tree_font(TreeFont::Tiny), NSForegroundColorAttributeName : rgb(sub)}];
+        [rgb(back, 0.92) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(h.cx - z.width / 2 - 4, h.y, z.width + 8, z.height) xRadius:4 yRadius:4] fill];
+        tree_text(h.text, TreeFont::Tiny, h.cx - z.width / 2, h.y + z.height / 2, rgb(sub));
     }
     [NSGraphicsContext restoreGraphicsState];
 }
