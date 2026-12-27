@@ -10,17 +10,7 @@ dest="$HOME/Library/Input Methods"
   echo "辞書とモデルが入っていません。python3 tools/fetch_ai_assets.py のあと、cmake からやり直してください" >&2; exit 1; }
 first=1; [ ! -d "$dest/ShuntiIME.app" ] || first=0
 mkdir -p "$dest"
-# 動いている前の版を止める。次に使うときに macOS が新しい版を起動する。
-# 終わるように頼んでも残ることがあった (手元の Mac で、入れ替えた後も前の版が動き続けた) ので、強く止めて確かめる
-stop_ime() {
-  bin="Input Methods/ShuntiIME.app/Contents/MacOS/ShuntiIME"
-  pkill -9 -U "$(id -u)" -f "$bin" || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -U "$(id -u)" -f "$bin" >/dev/null || return 0
-    sleep 0.2
-  done
-  echo "前の版の IME を止められませんでした。ログアウトしてログインし直してください" >&2
-}
+. "$here/stop_ime.sh"
 stop_ime
 rm -rf "$dest/ShuntiIME.app"
 ditto "$app" "$dest/ShuntiIME.app"

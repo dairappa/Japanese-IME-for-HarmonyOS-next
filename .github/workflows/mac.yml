@@ -68,10 +68,9 @@ jobs:
           "$bin" & old=$!
           sleep 3
           kill -0 "$old"
-          pkill -x ShuntiIME || echo "pkill -x: 見つからない"
-          sleep 2
-          if kill -0 "$old" 2>/dev/null; then echo "ふつうの pkill では残る"; else echo "ふつうの pkill で止まる"; "$bin" & old=$!; sleep 3; fi
-          desktop/mac/install.sh
+          # pkill・pgrep が使えないターミナルでも止まるか
+          mkdir broken && printf '#!/bin/sh\nexit 3\n' > broken/pkill && cp broken/pkill broken/pgrep && chmod +x broken/*
+          PATH="$PWD/broken:$PATH" desktop/mac/install.sh
           if kill -0 "$old" 2>/dev/null; then echo "前の版が残っている"; exit 1; fi
           desktop/mac/uninstall.sh
       - name: 配る形 (.pkg) にして入れられるか
