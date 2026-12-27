@@ -60,11 +60,12 @@ int main(int argc, const char* argv[]) {
         choose(v, @"7");
         choose(v, @"ダーク");
         [(NSButton*)find(v, NSButton.class, @"数字を全角で入力する") performClick:nil];
+        [(NSButton*)find(v, NSButton.class, @"変換候補をツリー状に表示する") performClick:nil];
         Settings s;
         check("settings.json", load_settings(dir / "settings.json", s));
         check("popups", s.model == "light" && s.live_display && s.live_wait && s.punct == 1 && s.typo_fix && s.typo_level == 2 &&
                             s.page_size == 7 && s.theme == "dark");
-        check("checkbox", s.digits_fullwidth);
+        check("checkbox", s.digits_fullwidth && !s.cand_tree);
         check("others keep default", s.live && s.space_fullwidth && s.latin_auto);
 
         [tabs selectTabViewItemAtIndex:1];

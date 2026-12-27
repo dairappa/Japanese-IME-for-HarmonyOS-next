@@ -120,7 +120,7 @@ void Core::apply(Composer& c) const {
     o.live_commit = s.live_commit;
     o.live_display = s.live_display;
     o.live_wait = s.live_wait;
-    o.cand_tree = false;    // 候補の木はまだ (候補の窓が描けない)
+    o.cand_tree = s.cand_tree;
     o.rephrase = s.rephrase;
     o.proofread = s.proofread;
     o.space_literal = s.space_literal;

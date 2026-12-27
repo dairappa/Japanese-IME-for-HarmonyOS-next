@@ -119,8 +119,8 @@ int main(int argc, const char* argv[]) {
             d.type(" ");
             same("converted", d.c.marked.string, @"今日はいい天気ですね");
             if (argc > 1) {
-                snapshot(argv[1], @"convert_light", NSAppearanceNameAqua);
-                snapshot(argv[1], @"convert_dark", NSAppearanceNameDarkAqua);
+                snapshot(argv[1], @"tree_light", NSAppearanceNameAqua);
+                snapshot(argv[1], @"tree_dark", NSAppearanceNameDarkAqua);
             }
             check("enter eaten", d.enter());
             same("commit", d.take(), @"今日はいい天気ですね");
@@ -159,14 +159,14 @@ int main(int argc, const char* argv[]) {
             check("finish hides panel", !panel.visible());
         }
         {
-            Driver d;   // 候補を選ぶ・マウスで選ぶ
+            Driver d;   // 候補を選ぶ・木の札をマウスで選ぶ
             d.type("kikai ");
             NSString* first = d.c.marked.string;
             d.type(" ");
             check("space next", ![d.c.marked.string isEqualToString:first], d.c.marked.string);
             NSView* v = panel.view();
-            // 1 行目の真ん中をクリック (view は上が原点)
-            const NSPoint p = [v convertPoint:NSMakePoint(NSMidX(v.bounds), 14) toView:nil];
+            // 上の札の真ん中をクリック (view は上が原点)
+            const NSPoint p = [v convertPoint:NSMakePoint(NSMidX(v.bounds), 19) toView:nil];
             [v mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:p modifierFlags:0 timestamp:0
                                        windowNumber:v.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0]];
             d.enter();
@@ -229,6 +229,41 @@ int main(int argc, const char* argv[]) {
             d.enter();
             same("live commit", d.take(), @"今日はいい天気");
             std::filesystem::remove(user_dir() / "romaji.tsv");
+            shunti::save_settings(user_dir() / "settings.json", shunti::Settings());
+        }
+        {
+            Driver d;   // 長い文: 木が画面からはみ出さず、文節を移っても出たまま
+            d.type("kinouhatomodatitoeiganiittekaimonowositekaragohanwotabetekaerimasitasorekaraienikaettehonwoyondenemasita ");
+            const NSRect area = NSScreen.mainScreen.visibleFrame;
+            bool in = true;
+            for (int i = 0; i < 12; i++) {
+                const NSRect f = panel.view().window.frame;
+                in = in && panel.visible() && NSMinX(f) >= NSMinX(area) && NSMaxX(f) <= NSMaxX(area);
+                if (i == 5 && argc > 1) snapshot(argv[1], @"tree_long", NSAppearanceNameAqua);
+                d.press(kVK_RightArrow, @"\uF703");
+            }
+            check("long tree in screen", in);
+            d.s.finish(d.client());
+        }
+        {
+            Driver d;   // ツリー表示をオフにすると一覧で出す
+            shunti::Settings s;
+            s.cand_tree = false;
+            shunti::save_settings(user_dir() / "settings.json", s);
+            d.type("kikai ");
+            NSString* first = d.c.marked.string;
+            check("list has frame", panel.view().window.hasShadow);
+            if (argc > 1) {
+                snapshot(argv[1], @"convert_light", NSAppearanceNameAqua);
+                snapshot(argv[1], @"convert_dark", NSAppearanceNameDarkAqua);
+            }
+            d.type(" ");
+            NSView* v = panel.view();
+            const NSPoint p = [v convertPoint:NSMakePoint(NSMidX(v.bounds), 14) toView:nil];   // 1 行目
+            [v mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:p modifierFlags:0 timestamp:0
+                                       windowNumber:v.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0]];
+            d.enter();
+            same("list click selects first", d.take(), first);
             shunti::save_settings(user_dir() / "settings.json", shunti::Settings());
         }
         {

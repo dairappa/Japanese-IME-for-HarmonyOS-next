@@ -1,4 +1,5 @@
-// 候補の窓。IMKCandidates は使わず自分で描く (種類の添え字・提案の行・後で足す候補の木のため)。
+// 候補の窓。IMKCandidates は使わず自分で描く (種類の添え字・提案の行・候補の木のため)。
+// 候補の一覧 (枠のある窓) か候補の木 (背景が無く、札と線だけが浮いて見える) のどちらかを出す。
 #pragma once
 #import <Cocoa/Cocoa.h>
 
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "../../core/text.h"
+#include "tree_layout.h"
 
 namespace shunti {
 namespace mac {
@@ -18,6 +20,7 @@ struct PanelContent {
     std::vector<u16> head;           // 上に 1 行ずつ出すもの (提案・文の流れの続き)
     int head_sel = -1;
     NSString* head_label = nil;      // その見出し
+    TreeInput tree;                  // 候補の木 (nodes が空なら一覧で出す)
 };
 
 class CandPanel {

@@ -250,12 +250,24 @@ void Session::update_panel(Client client) {
             c.sel = v.cand_sel;
         }
     }
-    if (c.cands.empty() && c.head.empty()) {
+    if (c.head.empty() && !v.tree.empty()) {   // 変換中: 文節の強さ・つながりと候補を木で見せる
+        c.tree.nodes = v.tree;
+        c.tree.rs = v.tree_rs;
+        c.tree.re = v.tree_re;
+        c.tree.cands = c.cands;
+        c.tree.notes = c.notes;
+        c.tree.scores = v.cand_scores;
+        c.tree.sel = c.sel;
+        c.tree.short_n = v.cand_short;
+        c.tree.fork = v.cand_fork;
+        c.tree.page_size = c.page_size;
+    }
+    if (c.cands.empty() && c.head.empty() && c.tree.nodes.empty()) {
         hide_panel();
         return;
     }
     const NSInteger level = std::max<NSInteger>(NSPopUpMenuWindowLevel, NSInteger(client.windowLevel) + 1);
-    CandPanel::shared().show(this, c, line_rect(client, v.text.empty() ? 0 : v.anchor), level,
+    CandPanel::shared().show(this, c, line_rect(client, v.text.empty() || !c.tree.nodes.empty() ? 0 : v.anchor), level,
                              [this](int i) { click(i, &Composer::select_candidate); },
                              [this, head_select](int i) { click(i, head_select); });
 }

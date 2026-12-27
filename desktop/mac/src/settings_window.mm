@@ -243,6 +243,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
     grid.rowSpacing = 8;
     NSArray* checks = @[
         [self check:@"入力中も変換候補を表示する" value:&s->live],
+        [self check:@"変換候補をツリー状に表示する" value:&s->cand_tree],
         [self check:@"変換する範囲を直近の文字に絞る (軽量化)" value:&s->live_commit],
         [self check:@"何も入力していないときのスペースを全角にする" value:&s->space_fullwidth],
         [self check:@"数字を全角で入力する" value:&s->digits_fullwidth],

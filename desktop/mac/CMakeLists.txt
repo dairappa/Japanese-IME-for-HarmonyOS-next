@@ -44,6 +44,11 @@ add_executable(keys_test tests/keys_test.cpp src/keys.cpp)
 target_link_libraries(keys_test PRIVATE shunti_core)
 add_test(NAME keys COMMAND keys_test)
 
+# 候補の木の配置 (これも Cocoa を使わない)
+add_executable(tree_test tests/tree_test.cpp src/tree_layout.cpp)
+target_link_libraries(tree_test PRIVATE shunti_core)
+add_test(NAME tree COMMAND tree_test ${RAWFILE}/kkc_lex.bin ${RAWFILE}/kkc_model.bin)
+
 if(NOT APPLE)
   return()   # ここから先は macOS だけ
 endif()
@@ -54,7 +59,7 @@ set(CMAKE_OBJCXX_STANDARD 17)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(BUNDLE_ID com.shunti.inputmethod.ShuntiIME)   # macOS の決まりで inputmethod を含める
 
-add_library(shunti_mac STATIC src/keys.cpp src/core.mm src/cand_panel.mm src/session.mm)
+add_library(shunti_mac STATIC src/keys.cpp src/tree_layout.cpp src/core.mm src/cand_panel.mm src/session.mm)
 target_compile_options(shunti_mac PUBLIC $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -Wall)
 target_link_libraries(shunti_mac PUBLIC shunti_core "-framework Cocoa" "-framework InputMethodKit" "-framework Carbon")
 
