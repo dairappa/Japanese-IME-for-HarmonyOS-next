@@ -13,6 +13,7 @@ mkdir -p "$dest"
 pkill -x ShuntiIME || true   # 動いている前の版。次に使うときに macOS が新しい版を起動する
 rm -rf "$dest/ShuntiIME.app"
 ditto "$app" "$dest/ShuntiIME.app"
+pkill -x ShuntiIME || true   # 入れ替えている間に、前の版がまた起動していることがある
 "$dest/ShuntiIME.app/Contents/MacOS/ShuntiIME" --register || [ $? -eq 2 ]
 echo "入れました: $dest/ShuntiIME.app"
 if [ "$first" = 1 ]; then
