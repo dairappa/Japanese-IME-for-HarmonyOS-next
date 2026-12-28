@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>ja</string>
+	<key>CFBundleExecutable</key><string>ShuntiIME</string>
+	<key>CFBundleIdentifier</key><string>@BUNDLE_ID@</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>shunti IME</string>
+	<key>CFBundleDisplayName</key><string>shunti IME</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@PROJECT_VERSION@</string>
+	<key>CFBundleVersion</key><string>@PROJECT_VERSION@</string>
+	<key>CFBundleIconFile</key><string>shunti</string>
+	<key>LSMinimumSystemVersion</key><string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+	<key>LSUIElement</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSSupportsSuddenTermination</key><false/>
+	<key>InputMethodConnectionName</key><string>@BUNDLE_ID@_Connection</string>
+	<key>InputMethodServerControllerClass</key><string>ShuntiInputController</string>
+	<key>TISInputSourceID</key><string>@BUNDLE_ID@</string>
+	<key>TISIntendedLanguage</key><string>ja</string>
+	<key>tsInputMethodCharacterRepertoireKey</key>
+	<array><string>Hira</string><string>Kana</string><string>Hani</string><string>Latn</string></array>
+	<key>tsInputMethodIconFileKey</key><string>mode_ja.pdf</string>
+	<key>ComponentInputModeDict</key>
+	<dict>
+		<key>tsInputModeListKey</key>
+		<dict>
+			<key>com.apple.inputmethod.Japanese</key>
+			<dict>
+				<key>TISInputSourceID</key><string>@BUNDLE_ID@.Japanese</string>
+				<key>TISIntendedLanguage</key><string>ja</string>
+				<key>TISIconIsTemplate</key><true/>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array><string>Hira</string><string>Kana</string><string>Hani</string></array>
+				<key>tsInputModeDefaultStateKey</key><true/>
+				<key>tsInputModeIsVisibleKey</key><true/>
+				<key>tsInputModeMenuIconFileKey</key><string>mode_ja.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key><string>mode_ja.pdf</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key><string>mode_ja.pdf</string>
+				<key>tsInputModePrimaryInScriptKey</key><true/>
+				<key>tsInputModeScriptKey</key><string>smJapanese</string>
+			</dict>
+			<key>com.apple.inputmethod.Roman</key>
+			<dict>
+				<key>TISInputSourceID</key><string>@BUNDLE_ID@.Roman</string>
+				<key>TISIntendedLanguage</key><string>en</string>
+				<key>TISIconIsTemplate</key><true/>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array><string>Latn</string></array>
+				<key>tsInputModeDefaultStateKey</key><true/>
+				<key>tsInputModeIsVisibleKey</key><true/>
+				<key>tsInputModeMenuIconFileKey</key><string>mode_en.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key><string>mode_en.pdf</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key><string>mode_en.pdf</string>
+				<key>tsInputModePrimaryInScriptKey</key><true/>
+				<key>tsInputModeScriptKey</key><string>smRoman</string>
+			</dict>
+		</dict>
+		<key>tsVisibleInputModeOrderedArrayKey</key>
+		<array>
+			<string>com.apple.inputmethod.Japanese</string>
+			<string>com.apple.inputmethod.Roman</string>
+		</array>
+	</dict>
+</dict>
+</plist>

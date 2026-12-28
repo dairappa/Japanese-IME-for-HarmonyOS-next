@@ -62,6 +62,24 @@ powershell -ExecutionPolicy Bypass -File desktop\windows\package.ps1 -Version 0.
 
 `desktop/linux` にあります。Fcitx5 の入力メソッドのアドオンで、変換は Windows 版と同じ `desktop/core` を使います。ビルドと試験の手順は [desktop/linux/README.md](../desktop/linux/README.md) の「ソースからビルドする」へ。
 
+### Mac 版
+
+`desktop/mac` にあります。InputMethodKit の IME で、開発の途中です（[計画](./MAC_PLAN.md)）。Xcode の Command Line Tools と CMake が要ります。
+
+```bash
+python3 tools/fetch_ai_assets.py
+cmake -S desktop/mac -B desktop/build/mac
+cmake --build desktop/build/mac -j
+ctest --test-dir desktop/build/mac --output-on-failure
+
+# 自分の ~/Library/Input Methods に入れて登録する (管理者の許可は要らない)。外すのは uninstall.sh
+desktop/mac/install.sh
+```
+
+初めて入れたときは、「システム設定」→「キーボード」→「入力ソース」の「編集…」→「＋」→「日本語」から「ひらがな (shunti IME)」を足します。「英数 (shunti IME)」は足さなくてもかまいません（英数キーで ABC などに切り替わります）。一覧に出なければ、ログインし直してください（手元の Mac では、ログインし直すまで出ませんでした）。
+
+`session` の試験は、偽の入力欄にキーを送って確定した文と候補の窓を確かめます。候補の窓の絵は `desktop/build/mac/shots/` に出ます。
+
 HarmonyOS 版のソースを正本として、Android 版に取り込むもの:
 
 - `node tools/gen_android_tables.mjs` — キーの配置・QWERTY・ローマ字・記号・絵文字・顔文字・決まり文句・色・差別語の除外・ライセンス表記を `android/app/src/main/assets/` に書き出す（HarmonyOS 版の表を直したら流し直す）

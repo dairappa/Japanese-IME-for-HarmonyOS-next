@@ -1,0 +1,88 @@
+# Mac 版のビルドと試験 (docs/MAC_PLAN.md)
+name: mac
+
+on:
+  push:
+    paths: &paths
+      - 'desktop/core/**'
+      - 'desktop/mac/**'
+      - 'desktop/layouts/**'
+      - 'desktop/tests/*.cpp'
+      - 'desktop/windows/LICENSE.txt'
+      - 'entry/src/main/cpp/**'
+      - 'entry/src/main/resources/rawfile/kkc_*'
+      - 'tools/ai_assets.json'
+      - 'tools/fetch_ai_assets.py'
+      - '.github/workflows/mac.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: core (${{ matrix.arch }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-26 }
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 辞書とモデルの控え
+        uses: actions/cache@v4
+        with:
+          path: |
+            entry/src/main/resources/rawfile/kkc_lex.bin
+            entry/src/main/resources/rawfile/kkc_model.bin
+            models
+          key: ai-assets-${{ hashFiles('tools/ai_assets.json') }}
+      - name: 辞書とモデルを取得
+        run: python3 tools/fetch_ai_assets.py
+      - name: ビルド (universal)
+        run: |
+          cmake -S desktop/mac -B desktop/build/mac
+          cmake --build desktop/build/mac -j "$(sysctl -n hw.ncpu)"
+          app=desktop/build/mac/ShuntiIME.app
+          lipo "$app/Contents/MacOS/ShuntiIME" -verify_arch arm64 x86_64
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$app"
+      - name: 試験
+        run: |
+          uname -m && sysctl -n machdep.cpu.brand_string
+          ctest --test-dir desktop/build/mac --verbose
+      - name: 入れて登録できるか
+        run: |
+          desktop/mac/install.sh
+          # 動いたまま入れ直しても、前の版が残らないか
+          bin="$HOME/Library/Input Methods/ShuntiIME.app/Contents/MacOS/ShuntiIME"
+          "$bin" & old=$!
+          sleep 3
+          kill -0 "$old"
+          # pkill・pgrep が使えないターミナルでも止まるか
+          mkdir broken && printf '#!/bin/sh\nexit 3\n' > broken/pkill && cp broken/pkill broken/pgrep && chmod +x broken/*
+          PATH="$PWD/broken:$PATH" desktop/mac/install.sh
+          if kill -0 "$old" 2>/dev/null; then echo "前の版が残っている"; exit 1; fi
+          desktop/mac/uninstall.sh
+      - name: 配る形 (.pkg) にして入れられるか
+        run: |
+          desktop/mac/package.sh
+          sudo installer -pkg desktop/build/mac/shunti-ime-mac-*.pkg -target /
+          codesign --verify --deep --strict "/Library/Input Methods/ShuntiIME.app"
+      - name: 候補の窓の絵
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ matrix.os }}
+          path: desktop/build/mac/shots
+          if-no-files-found: ignore
