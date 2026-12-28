@@ -6,7 +6,8 @@ on:
     paths: &paths
       - 'desktop/core/**'
       - 'desktop/mac/**'
-      - 'desktop/tests/core_test.cpp'
+      - 'desktop/layouts/**'
+      - 'desktop/tests/*.cpp'
       - 'desktop/windows/LICENSE.txt'
       - 'entry/src/main/cpp/**'
       - 'entry/src/main/resources/rawfile/kkc_*'

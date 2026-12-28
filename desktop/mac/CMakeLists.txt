@@ -23,7 +23,7 @@ set(ENGINE ${ROOT}/entry/src/main/cpp)
 set(RAWFILE ${ROOT}/entry/src/main/resources/rawfile)
 
 add_library(shunti_core STATIC
-  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp
+  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp ${CORE}/unknown_words.cpp
   ${ENGINE}/engine.cpp ${ENGINE}/glide.cpp ${ENGINE}/glide_nn.cpp)
 target_include_directories(shunti_core PUBLIC ${ENGINE})
 target_link_libraries(shunti_core PUBLIC Threads::Threads)
@@ -38,6 +38,14 @@ add_test(NAME core COMMAND core_test ${RAWFILE}/kkc_lex.bin ${RAWFILE}/kkc_model
 # Intel で AVX2 を使わない経路 (Apple Silicon では上と同じ計算)
 add_test(NAME core_no_simd COMMAND core_test ${RAWFILE}/kkc_lex.bin ${RAWFILE}/kkc_model.bin ${CMAKE_CURRENT_BINARY_DIR}/work_no_simd)
 set_tests_properties(core_no_simd PROPERTIES ENVIRONMENT "KKC_NO_SIMD=1")
+
+# 本線で足された共通部分の試験 (文節ごとの候補・追加の辞書)
+add_executable(segment_cands_test ${ROOT}/desktop/tests/segment_cands_test.cpp)
+target_link_libraries(segment_cands_test PRIVATE shunti_core)
+add_test(NAME segment_cands COMMAND segment_cands_test ${RAWFILE}/kkc_lex.bin ${RAWFILE}/kkc_model.bin ${CMAKE_CURRENT_BINARY_DIR}/work_segment)
+add_executable(userdict_extra_test ${ROOT}/desktop/tests/userdict_extra_test.cpp)
+target_link_libraries(userdict_extra_test PRIVATE shunti_core)
+add_test(NAME userdict_extra COMMAND userdict_extra_test ${CMAKE_CURRENT_BINARY_DIR}/work_userdict)
 
 # キー割り当て (Cocoa を使わないので、どの OS でも試せる)
 add_executable(keys_test tests/keys_test.cpp src/keys.cpp)
