@@ -15,12 +15,14 @@
 #pragma once
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "converter.h"
+#include "unknown_words.h"
 #include "flow.h"
 #include "rephrase.h"
 #include "romaji.h"
@@ -31,7 +33,7 @@ namespace shunti {
 
 enum class Key {
     Char, Space, Enter, Backspace, Delete, Escape, Left, Right, Up, Down, Home, End, Tab, PageUp, PageDown,
-    F6, F7, F8, F9, F10, Henkan, Muhenkan,
+    F6, F7, F8, F9, F10, Henkan, Muhenkan, Eisu,
 };
 
 struct KeyEvent {
@@ -58,7 +60,12 @@ struct View {
     bool cand_open = false;
     std::vector<u16> cands;
     std::vector<u16> cand_notes;  // 候補ごとに右に薄く添える種類 (もしかして・絵文字・日付 …。空なら無し)
+    std::vector<bool> cand_inferred;   // 候補ごとに、推し量った読みで覚えた表記か (小さな点で示す)
     int cand_sel = -1;            // 選んでいる候補 (-1 = まだ選んでいない。打っている間の候補)
+    u16 notice;                   // 新語追加の確認の本文 (候補の窓の下か、カーソルの近くに出す)
+    uint32_t notice_id = 0;       // 知らせが新しくなったときだけ出すための番号
+    u16 notice_reading;           // 確認中の新語の読み (編集の初期値)
+    u16 notice_surface;           // 確認中の新語の表記 (編集の初期値)
     // 提案 (打っている間だけ。候補の窓の上の行に出す)。sugg = 見せる形、sugg_text = 確定する文 (固定した前の方込み)
     std::vector<u16> sugg, sugg_text;
     std::vector<int> sugg_kinds;
@@ -106,7 +113,7 @@ struct ComposerOptions {
     int punct = 0;                 // 句読点: 0 = 、。 1 = ，． 2 = 、． 3 = ，。
     bool digits_fullwidth = false; // 数字を全角で入れる
     u16 half_symbols;              // 半角で入れる記号 (詳細設定)
-    int numpad = 0;                // テンキー: 0 = 半角、1 = 数字の設定に合わせる、2 = 全角
+    int numpad = 0;                // テンキー: 0 = 半角、1 = 数字の設定に合わせる、2 = 全角、3 = 直接入力 (打っていないときは半角で即確定)
     bool private_mode = false;     // 学習・文の流れ・提案の学習を残さない
     bool learn_log = false;        // 確定した文を手元に残す (設定で同意した人だけ)
     bool secure_field = false;     // パスワードの欄 (確定した文を残さない)
@@ -114,6 +121,8 @@ struct ComposerOptions {
     bool rephrase = true;          // 言い換え: 変換中の文節の候補の最後に、自立語を類義語に替えたものを足す (2026-11-28)
     bool proofread = true;         // 校正: 打っている間の候補に、二重敬語・慣用句の誤り・重言を直した文を足す (2026-11-28)
     size_t rctx_max = 80;          // 後ろの文脈 (固定した前の方を直すときの、後で打った文) の字数
+    bool infer_readings = true;    // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
+    bool learn_unknown_words = true;   // 未知語を覚える (組み立てた未知語・推し量った読み・新語追加・準候補)
 };
 
 class Composer {
@@ -122,7 +131,7 @@ public:
     static constexpr size_t KEEP = 8;        // 前の方を固定するとき、固定せずに残す末尾の字数の最小 (スマホ版と同じ)
     static constexpr size_t KEEP_MAX = 32;   // 速い PC で残す字数の上限 (モデルが学んだ読みの長さ)
 
-    Composer(Converter* conv, Learning* learning, UserDict* dict);
+    Composer(Converter* conv, Learning* learning, UserDict* dict, std::filesystem::path unknown_words = {});
 
     ComposerOptions options;
     // 入力の記録を受け取る (空なら何もしない。リリース用のビルドでは空のまま)
@@ -148,7 +157,7 @@ public:
     void set_app(const std::string& app) { app_ = app; }
     void set_context_provider(std::function<u16()> f) { context_ = std::move(f); }
     // 入力欄が変わったとき: これまでに確定した文 (文脈の代わり) を忘れる
-    void reset_history() { history_.clear(); post_.clear(); last_commit_ = {}; retype_ = {}; if (flow) flow->reset(); }
+    void reset_history();
     // 確定の取り消し (Ctrl+Backspace、Google 日本語入力と同じ): 確定した直後だけ、その (表記, 読み)。無ければ表記が空
     const std::pair<u16, u16>& undoable() const { return last_commit_; }
     // 確定の取り消し: 入力欄から表記を消したあとで呼ぶ。読みに戻して変換し直す (変換中にする)
@@ -184,13 +193,29 @@ public:
     bool calibrated() const { return calibrated_; }
     // 遅さの計測 (12/06): 打っている間の変換の段階ごとの時間 (ms) を渡す。PC 版のデバッグ用のビルドだけが受ける
     std::function<void(const char*, double)> perf_hook;
+    // 未知語学習の記録 (デバッグ用のビルドだけ)。what = 何をしたか、extra = 補足
+    using UnkTraceFn = std::function<void(const char* what, const u16& reading, const u16& surface, const std::string& extra)>;
+    UnkTraceFn unk_trace;
+    void set_unk_trace(UnkTraceFn f) {
+        unk_trace = std::move(f);
+        unknown_.trace = unk_trace ? UnknownWordLearner::TraceFn([this](const char* what, const u16& r, const u16& s, const std::string& extra) {
+            if (unk_trace) unk_trace(what, r, s, extra);
+        }) : UnknownWordLearner::TraceFn();
+    }
     bool composing() const { return state_ != State::Idle; }
     bool converting() const { return state_ == State::Convert; }
+    bool pending_unconverted() const {
+        return state_ == State::Input && frozen_.empty() && restore_.empty() && (!kana_.empty() || !romaji_.pending().empty());
+    }
     // かなを直接入れる (かな入力の配列: JIS かな・NICOLA・薙刀式)。゛ ゜ は前のかなに合わせる (か + ゛ -> が)
     void type_kana(const u16& s);
 
     // 候補の窓の index 番目をマウスで選んだ
     void select_candidate(int index);
+    // 新語追加の確認: そのまま覚える / 編集した (読み, 表記) で覚える / 覚えずに捨てる
+    bool confirm_inferred();
+    bool edit_inferred(const u16& reading, const u16& surface);
+    void cancel_inferred();
     // 提案の index 番目を選んだ (マウス、または Shift+Enter で 0 番目)。打ったとおりの変換ではないので学習しない
     void select_suggestion(int index);
     // 文の流れの続き (view().post) の index 番目を入れた (マウス)
@@ -221,6 +246,11 @@ private:
         std::vector<Seg> merged;
         u16 own_reading, own_tail_r, own_tail_s;
         std::vector<u16> rephr;   // 候補のうち言い換え (右に「言い換え」と添える・学習しない)
+        // この文節の候補に入れた提案・日付 (focus のとき global に写す。選んでも学習しない)
+        std::vector<u16> sugg, sugg_typo, sugg_set, date_cands, quasi;
+        std::vector<int> sugg_kinds;
+        std::vector<std::pair<u16, u16>> proof_notes;
+        u16 typo_top;
     };
 
     void start_input();
@@ -233,6 +263,7 @@ private:
     void sync_personal();
     void convert_all();
     void enter_single(const u16& surface, std::vector<u16> cands, int sel);
+    std::vector<Word> split_compounds(const std::vector<Word>& words) const;
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
     void load_cands(size_t i);
@@ -262,6 +293,20 @@ private:
     bool writable(const u16& reading, const u16& surface) const;
     void commit_shown();
     void commit_at_punct();
+    bool unknown_eligible(const u16& reading, const u16& surface) const;
+    void unknown_observe_segment(const u16& reading, const u16& surface);
+    void unknown_observe_frozen();
+    void unknown_observe_tail(const u16& reading, const u16& surface);
+    void unknown_save();
+    void unknown_end_run();
+    void unknown_abandon_run();
+    void unknown_sync();
+    void unknown_note_commit();
+    void unknown_note_abandoned();
+    void unknown_note_deleted_tail();
+    void clear_notice();
+    void dismiss_inferred();
+    bool unknown_known(const u16& reading, const u16& surface);
     size_t froze_r_ = 0, froze_s_ = 0;   // 直前の live_commit で固定した読みの長さ・1 位の表記の長さ
     bool tail_after_freeze(Conversion& c) const;   // 固定した後の残りを、固定前の変換の後ろから作る (変換し直さない)
     u16 frozen_reading() const;
@@ -278,6 +323,7 @@ private:
 
     Converter* conv_;
     Learning* learning_;
+    UnknownWordLearner unknown_;
     UserDict* dict_;
     std::function<u16()> context_;
 
@@ -296,6 +342,7 @@ private:
 
     // 入力 (かな)
     u16 kana_;
+    u16 composing_watermark_;
     size_t caret_ = 0;
     Romaji romaji_;
     u16 raw_;               // 打ったキーそのまま (英字に戻すとき用。途中を直したら使えない)
@@ -307,6 +354,7 @@ private:
     u16 live_read_;                      // live_top_ を作ったときの読み (待っている間はここまでを変換した形で見せる)
     bool live_pending_ = false;
     std::vector<u16> live_cands_;
+    std::vector<u16> live_quasi_;
     std::vector<std::vector<TreeWord>> live_paths_;   // 打っている間の変換の経路 (kana_ の全体を変換したときだけ)
     std::vector<u16> live_sugg_;          // 提案 (Conversion::sugg。打っている間の変換のもの)
     std::vector<int> live_sugg_kinds_;
@@ -323,12 +371,22 @@ private:
     std::vector<std::pair<u16, u16>> proof_notes_;   // 校正の候補と理由 (打っている間の候補)
     std::vector<u16> sugg_set_;           // 候補に混ぜた提案 (✦ を付けて見せる・学習しない)
     std::vector<u16> date_cands_;         // 日付・時刻の候補 (学習しない。sugg_note で日付と添える)
-    void confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid = -1);   // 選び直さずに確定した表記を学習に足す
+    void confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid = -1,
+                         const std::vector<u16>* extra_sugg = nullptr);   // 選び直さずに確定した表記を学習に足す
     u16 confirm_frozen();   // 固定した文節も数える。返り値はその後ろの左の文脈
     void apply_learned_words(Conversion& c, const u16& ctx);         // 文の語を学習で置き換える (Conversion は変換の結果)
     void learn_picked_words(const u16& picked);                      // 打っている間の候補を選んだ: 1 位と違う語を数える
     void confirm_live(const u16& top);                              // ライブ変換の確定: 文全体と文節を学習に足す
-    void add_datetime(const u16& reading, std::vector<u16>& list);   // 日付・時刻の候補を list の後ろに足す (学習しない)
+    void add_datetime(const u16& reading, std::vector<u16>& list, const u16& suffix = u16(), bool mark_existing = false);
+    void stow_sugg(Seg& s);
+    void activate_sugg(const Seg& s);
+    void clear_sugg();
+    void sort_sugg_flow();
+    void mix_sugg_cands(const u16& reading, std::vector<u16>& cands);
+    void add_proof_fixes(std::vector<u16>& cands);
+    void append_seg_sugg(const Conversion& c, const u16& suffix, bool clear_first);
+    void add_latin_hint(const u16& reading, const u16& typed, const u16& suffix, std::vector<u16>& cands,
+                        std::vector<u16>& fixed_extras, bool keep_first);
     int sugg_focus_ = -1;                 // 提案の列で選んでいるもの (Shift+↓ / Shift+Tab で入る。-1 = 入っていない)
     u16 live_top_;                       // 打っている間の変換そのものの 1 位 (予測・決まり文句を足す前)。ライブ変換で見せる
     std::map<size_t, u16> prev_segs_;    // 前回の 1 位の (語の区切りの読みの位置 -> そこまでの表記)
@@ -349,6 +407,8 @@ private:
     uint64_t learn_version_ = 0;     // 変換の網に入れた学習の版 (sync_user_dict)
     StyleLog* style_ = nullptr;      // M5: 書き方の記録 (無ければ数えない)
     std::string app_;                // 入力しているアプリ (書き方の記録をアプリごとに分ける)
+    u16 notice_;                     // 推し量って覚えたときの知らせの文言 (View に写す)
+    uint32_t notice_id_ = 0;
     uint64_t marks_learn_ = 0, marks_style_ = 0;   // 変換に渡した印の元の版
     std::string marks_app_;
     bool marks_on_ = false;

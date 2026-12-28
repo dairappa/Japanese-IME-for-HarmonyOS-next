@@ -169,6 +169,7 @@ void SentenceFlow::unbump(const u16& key, const u16& v) {
 void forget_ai_learn(const std::filesystem::path& dir) {
     std::error_code ec;
     std::filesystem::remove(dir / "ai_learn.bin", ec);
+    std::filesystem::remove(dir / "ai_words.bin", ec);   // 表記ごとの点数 (モデルに依らない。12/25)
     for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
         const std::string n = it->path().filename().string();
         std::error_code rc;
@@ -183,13 +184,14 @@ void forget_all(const std::filesystem::path& dir) {
     f.load(dir / L"flow.tsv");
     f.clear();
     std::error_code ec;
+    std::filesystem::remove(dir / L"unknown_words.json", ec);
     std::filesystem::remove(dir / RECENT_FILE, ec);
     // AI学習で育てた中身 (ai_learn_*.bin) は残す。消すのは AI学習を外すとき (同意の撤回) だけ (ユーザー 2026-11-06)
     // 壊れたときに残した控えも学習の中身
     for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
         const std::wstring n = it->path().filename().wstring();
         std::error_code rc;
-        if (n.rfind(L"learned.json.broken-", 0) == 0 || n.rfind(L"style.json.broken-", 0) == 0) std::filesystem::remove(it->path(), rc);
+        if (n.rfind(L"learned.json.broken-", 0) == 0 || n.rfind(L"style.json.broken-", 0) == 0 || n.rfind(L"unknown_words.json.broken-", 0) == 0) std::filesystem::remove(it->path(), rc);
     }
 }
 

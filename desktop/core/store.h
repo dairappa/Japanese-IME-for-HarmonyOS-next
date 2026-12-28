@@ -4,6 +4,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -161,14 +162,19 @@ public:
     // ファイルが変わっていれば読み直す。変わったら true
     bool refresh();
     const std::vector<Entry>& entries() const { return entries_; }
+    // 追加の辞書 (userdict.json と同じ場所の userdict.d フォルダの *.json。読むだけで、登録・編集では書き換えない。issue #86)
+    const std::vector<Entry>& extra_entries() const { return extras_; }
+    // 追加の辞書のフォルダ
+    std::filesystem::path extra_dir() const { return file_.parent_path() / "userdict.d"; }
     std::vector<u16> lookup(const u16& reading) const;
     // 登録。うまく登録できなければ理由 (UTF-8)。できたら空
-    std::string add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack = "");
+    // trim_surface = false なら、表記の前後の空白を残す (読みは前後を除く)
+    std::string add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack = "", bool trim_surface = true);
     void remove(const u16& reading, const u16& word);
     // まとめて消す (読み, 表記)。消した数。保存は 1 回だけ
     int remove_many(const std::vector<std::pair<u16, u16>>& items);
     // まとめて登録 (MS-IME の一覧の出力の形 / CSV / Mozc の TSV)。pack に入れる (空なら未収録)。(登録できた数, できなかった行の説明)
-    std::pair<int, std::vector<std::string>> import_text(const u16& text, const std::string& pack = "");
+    std::pair<int, std::vector<std::string>> import_text(const u16& text, const std::string& pack = "", bool trim_surface = true);
     // MS-IME の品詞名から内部の品詞
     static std::pair<std::string, std::string> pos_from_label(const u16& label);
     // 書き出し (MS-IME の「一覧の出力」と同じ形: 読み<TAB>語句<TAB>品詞)
@@ -177,6 +183,10 @@ public:
     std::string export_bytes(Format f, const std::string* pack, int* n = nullptr) const;
     // パックの名前 (出てくる順。未収録は含まない)
     std::vector<std::string> packs() const;
+    // 同じ (読み, 表記) がまだ無ければ、指定のパックにまとめて足す (1 回だけ保存)。足した数
+    int add_missing(const std::vector<std::pair<u16, u16>>& items, const std::string& pack, const std::string& pos = "noun");
+    // 指定のパックにある (読み, 表記) を消す。消したら true
+    bool remove_from_pack(const u16& reading, const u16& word, const std::string& pack);
     // 語 (読み, 表記) をパックへ移す (空なら未収録へ)。移した数
     int move_to_pack(const std::vector<std::pair<u16, u16>>& items, const std::string& pack);
     // パックの名前を変える (同じ名前のパックがあれば 1 つにまとまる)
@@ -195,13 +205,21 @@ public:
 private:
     void save();
     // 読み・表記をそろえて形を確かめる。よければ空を返して out に入れる (重なりは見ない)
-    std::string make_entry(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const;
+    std::string make_entry(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack, Entry& out,
+                           bool trim_surface = true) const;
     void build_latin() const;
+    // 追加の辞書が変わっていれば読み直す。変わったら true
+    bool refresh_extras();
+    template <class F> void each(F f) const { for (auto& e : entries_) f(e); for (auto& e : extras_) f(e); }
 
     std::filesystem::path file_;
     std::filesystem::file_time_type stamp_{};
     bool loaded_ = false;
     std::vector<Entry> entries_;
+    std::vector<Entry> extras_;
+    std::string extras_sig_;
+    bool extras_checked_ = false;
+    std::chrono::steady_clock::time_point extras_at_{};   // 追加の辞書のファイル名・大きさ・時刻をつないだ物 (変わったかを見る)
     uint32_t version_ = 0;
     mutable bool latin_ok_ = false;
     mutable uint32_t latin_ver_ = 0;

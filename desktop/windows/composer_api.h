@@ -34,6 +34,7 @@ public:
     // 状態 (RemoteComposer は直前の応答の写し)
     virtual bool composing() const = 0;
     virtual bool converting() const = 0;
+    virtual bool pending_unconverted() const = 0;
     virtual bool live_waiting() const = 0;
     virtual const View& view() const = 0;
     virtual const std::pair<u16, u16>& undoable() const = 0;
@@ -50,6 +51,9 @@ public:
     virtual void select_post(int index) = 0;
     virtual void finish() = 0;
     virtual void cancel() = 0;
+    virtual bool confirm_inferred() = 0;
+    virtual void cancel_inferred() = 0;
+    virtual bool edit_inferred(const u16& reading, const u16& surface) = 0;
     virtual bool flush_live() = 0;
     virtual bool undo_commit() = 0;
     virtual bool start_reconvert(const u16& reading, const u16& original) = 0;

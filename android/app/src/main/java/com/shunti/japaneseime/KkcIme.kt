@@ -96,6 +96,9 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         learning = Learning.get(this)
         SentenceFlow.init(this)
         settings = Settings(this)
+        UnknownWordsStore.get(this)
+        UnknownWordLearner.learn = settings.learnUnknownWords
+        UnknownWordLearner.infer = settings.inferReadings
         haptics = Haptics(this)
         recent = RecentSymbols(getSharedPreferences("shunti", MODE_PRIVATE), tables.DEFAULT_RECENT_SYMBOLS)
         voiceLearn = VoiceLearn(this)
@@ -152,6 +155,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     override fun onDestroy() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
+        UnknownWordsStore.get(this).saveNow()
         learning.save()
         recent.save()
         ai = null   // この後に届く変換の結果で、閉じたエンジンを使わないように
@@ -166,7 +170,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     // ---------------------------------------------------------------- 画面の組み立て
     private fun sig() = listOf(
-        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
+        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
     ).joinToString("/")
 
@@ -186,6 +190,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val kb = KeyboardView(this, input, tables, ::tick, ::special).also {
             it.theme = theme
             it.hints = settings.flickHints
+            it.toggle = settings.toggleInput
             it.rowH = rowH
         }
         val qw = QwertyKeyboardView(this, input, tables, ::tick, ::special).also { it.theme = theme; it.totalH = kbH; it.glide = settings.glideEnabled }
@@ -279,15 +284,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                     leftMargin = if (side == "left") w else 0
                 })
             }
-            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、下を空ける。
-            // 端末によっては知らせてくる高さより大きいボタンを出す (Galaxy で確定キーと隠すボタンが重なった) ので、
-            // 少なくとも 48dp (標準のナビゲーションバーの高さ) は空け、設定の「キーボードの下の余白」を足す。
-            // 作り直した画面には余白の知らせが来ないことがあるので、最後に分かった値を先に当てておく
+            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、窓がバーに重なる分だけ下を空ける。
+            // 窓に届く insets は「バーが窓に重なっている量」なので、窓がもとからバーの上に置かれる端末 (Android 14 以前の多く) では 0 になり、
+            // 何も空けない。決め打ちの最低値は置かない (Xperia 1 II でバーの上に 2 重の空白ができた)。
+            // ボタンの当たる範囲 (tappableElement) がバーの高さより大きく知らされる端末もあるので、大きい方を使う。
+            // 設定の「キーボードの下の余白」はその上に足す。作り直した画面には知らせが来ないことがあるので、最後に分かった値を先に当てておく
             val extra = (settings.bottomExtraDp * dp).toInt()
-            fun pad(nav: Int) = maxOf(nav, (48 * dp).toInt()) + extra
+            fun pad(nav: Int) = nav + extra
             r.setPadding(0, 0, 0, pad(navInset))
             r.setOnApplyWindowInsetsListener { v, insets ->
-                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) maxOf(
+                    insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom,
+                    insets.getInsets(android.view.WindowInsets.Type.tappableElement()).bottom)
                 else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                 navInset = bottom
                 v.setPadding(0, 0, 0, pad(bottom))
@@ -453,6 +461,11 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
+        UnknownWordLearner.learn = settings.learnUnknownWords
+        UnknownWordLearner.infer = settings.inferReadings
+        if (settings.learnUnknownWords) UnknownWordLearner.registerLearnedWords()
+        if (!settings.learnUnknownWords) UnknownWordLearner.abandonRun()
+        if ((!settings.learnUnknownWords || !settings.inferReadings) && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
         syncUserWords()
     }
@@ -767,6 +780,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     override fun learningChanged() = syncUserWords()
 
+    override fun saveUnknownWords() {
+        UnknownWordsStore.get(this).scheduleSave()
+    }
+
+    override fun saveUnknownWordsNow() {
+        UnknownWordsStore.get(this).saveNow()
+    }
+
+    override fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     /**
      * 提案が無いときの提案の行。提案を分けて出す設定では場所を空けたまま (INVISIBLE) にする:
      * 出し入れでキーボードの高さが変わると、打っている最中にキーが上下してフリックが暴発した (ユーザー 2026-10-09)
@@ -822,6 +847,121 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         box.animate().translationX(0f).alpha(1f).setDuration(220).start()
     }
 
+    private fun pendingButton(label: String, primary: Boolean, onClick: () -> Unit): TextView {
+        val dp = resources.displayMetrics.density
+        return TextView(this).apply {
+            text = label
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(theme.getValue(if (primary) "onAccent" else "textPrimary"))
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 16 * dp
+                setColor(theme.getValue(if (primary) "accent" else "candidateBg"))
+                if (!primary) setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("textSecondary"))
+            }
+            setOnClickListener {
+                tick()
+                onClick()
+            }
+        }
+    }
+
+    private fun renderPendingConfirm(b: LinearLayout, p: UnknownWordLearner.PendingProposal) {
+        val dp = resources.displayMetrics.density
+        b.removeAllViews()
+        b.addView(TextView(this).apply {
+            text = "新語追加"
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(theme.getValue("accent"))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        b.addView(TextView(this).apply {
+            text = inferredNotice(p.surface, p.reading)
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(theme.getValue("textPrimary"))
+            maxLines = 2
+            setSingleLine(false)
+            ellipsize = null
+            setMaxWidth((resources.displayMetrics.widthPixels * 0.8f).toInt())
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        fun addButton(label: String, primary: Boolean, onClick: () -> Unit) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingButton(label, primary, onClick), lp)
+        }
+        addButton("キャンセル", false) { input.cancelPendingInferred() }
+        addButton("追加", true) { input.confirmPendingInferred() }
+        addButton("編集", false) { input.beginPendingInferredEdit() }
+        suggBox?.visibility = View.GONE
+        scroll?.scrollTo(0, 0)
+    }
+
+    private fun pendingField(label: String, value: String, target: String): TextView {
+        val dp = resources.displayMetrics.density
+        val selected = input.pendingEditTarget == target
+        return TextView(this).apply {
+            text = if (value.isEmpty()) label else value
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(theme.getValue(if (selected) "accent" else "textPrimary"))
+            maxLines = 1
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(theme.getValue("candidateBg"))
+                val stroke = ((if (selected) 2 else 1) * dp).toInt().coerceAtLeast(1)
+                setStroke(stroke, theme.getValue(if (selected) "accent" else "textSecondary"))
+            }
+            setOnClickListener {
+                tick()
+                input.selectPendingEditTarget(target)
+            }
+        }
+    }
+
+    private fun renderPendingEdit(b: LinearLayout) {
+        val dp = resources.displayMetrics.density
+        b.removeAllViews()
+        b.addView(TextView(this).apply {
+            text = "新語追加"
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(theme.getValue("accent"))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        fun addField(label: String, value: String, target: String, widthDp: Int) {
+            val lp = LinearLayout.LayoutParams((widthDp * dp).toInt(), (34 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingField(label, value, target), lp)
+        }
+        addField("読み", input.pendingEditReading, "reading", 96)
+        addField("単語", input.pendingEditSurface, "surface", 120)
+        fun addButton(label: String, primary: Boolean, onClick: () -> Unit) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingButton(label, primary, onClick), lp)
+        }
+        addButton("キャンセル", false) { input.cancelPendingInferred() }
+        addButton("追加", true) { input.confirmPendingInferredEdit() }
+        suggBox?.visibility = View.GONE
+        scroll?.scrollTo(0, 0)
+    }
+
     override fun render() {
         val b = bar ?: return
         val sub = input.subMode
@@ -847,6 +987,16 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             if (v === shownV) v?.invalidate()
         }
 
+        val pending = input.pendingInferred
+        if (pending != null && !input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
+            renderPendingConfirm(b, pending)
+            return
+        }
+        if (input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
+            renderPendingEdit(b)
+            return
+        }
+
         // 候補の帯: 入力中は変換の候補。そうでなければ貼り付け (新しいコピー) と、確定の後の絵文字
         val dp = resources.displayMetrics.density
         val inBunsetsu = input.inputState == InputHandler.InputState.BUNSETSU
@@ -860,19 +1010,45 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             // 提案は別の行をやめて候補の帯に強調色で。候補と交互に 1 つずつ (2 位の後ろから): ひと固めにすると惜しい 2 位以降が
             // 遠くなった (HarmonyOS 版と同じ。ユーザー 2026-10-14)
             if (input.inputState == InputHandler.InputState.COMPOSING && chips.isNotEmpty()) {
-                val top = input.candidates.firstOrNull() ?: ""
-                for ((j, g) in input.suggestions.withIndex()) {
+                val frontCount = input.suggestionExtraFrom.coerceIn(0, input.suggestions.size)
+                for (j in 0 until frontCount) {
                     val at = 2 + 2 * j
                     if (at > chips.size) break
+                    val g = input.suggestions[j]
                     // 地味に (2026-10-14): 打ち間違いの直しは “ ” で囲んだ普通の字、ほかは強調色の字だけ (枠なし)
                     val shown = if (g.first == 1) "“${g.second}”" else g.second
                     chips.add(at, shown to { input.commitSuggestion(j) })
                     suggAt.add(at)
                 }
+                val extraFrom = frontCount
+                val extraAfter = input.suggestionExtraAfter
+                if (extraFrom < input.suggestions.size && extraAfter > 0) {
+                    val k = extraAfter.coerceAtMost(input.candidates.size)
+                    var cnt = 0
+                    var pos = chips.size
+                    for (i in chips.indices) {
+                        if (i !in suggAt) {
+                            cnt++
+                            if (cnt == k) { pos = i + 1; break }
+                        }
+                    }
+                    val extraCount = input.suggestions.size - extraFrom
+                    for (offset in 0 until extraCount) {
+                        val j = extraFrom + offset
+                        val g = input.suggestions[j]
+                        val shown = if (g.first == 1) "“${g.second}”" else g.second
+                        chips.add(pos + offset, shown to { input.commitSuggestion(j) })
+                    }
+                    val shifted = HashSet<Int>()
+                    for (x in suggAt) shifted.add(if (x >= pos) x + extraCount else x)
+                    for (offset in 0 until extraCount) shifted.add(pos + offset)
+                    suggAt.clear()
+                    suggAt.addAll(shifted)
+                }
             }
         } else {
-            // 声の入力: 左端にマイク (録音中は止めるボタン)。結果の文はその後ろに並べる
-            if (settings.voiceEnabled) {
+            // 声の入力: 左端にマイク (録音中は止めるボタン)。結果の文はその後ろに並べる。設定で右端にも (issue #93)
+            if (settings.voiceEnabled && !settings.micRight) {
                 val label = when (voice?.state) {
                     VoiceEngine.State.RECORDING -> "止める"
                     VoiceEngine.State.BUSY -> "変換中…"
@@ -894,6 +1070,16 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             for ((i, s) in input.predictions.withIndex()) chips.add(s to { input.commitPrediction(i) })
             // 新しいコピーのチップが無いときも、帯の端にいつも「貼り付け」を置く (中身を読めない端末でも、ここから貼り付けられる)
             if (freshClip == null) chips.add(CLIP_PREFIX to { pasteFromClipboard() })
+            if (settings.voiceEnabled && settings.micRight) {
+                val label = when (voice?.state) {
+                    VoiceEngine.State.RECORDING -> "止める"
+                    VoiceEngine.State.BUSY -> "変換中…"
+                    VoiceEngine.State.LOADING -> "準備中…"
+                    else -> MIC_MARK
+                }
+                chips.add(label to { onMic() })
+                micAt = chips.size - 1
+            }
         }
         b.removeAllViews()
         // 候補のチップ (提案を除く) が何番目の候補か。長押しの「候補から削除」用 (HarmonyOS 版と同じ)
@@ -903,6 +1089,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             for (i in chips.indices) if (i !in suggAt) candAt[i] = k++
         }
         for ((i, c) in chips.withIndex()) {
+            val candIndex = candAt[i]
+            val surface = if (candIndex != null) input.candidates.getOrNull(candIndex) else null
             val tv = TextView(this).apply {
                 text = if (c.first == MIC_MARK) "" else if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
                 if (c.first == MIC_MARK) setCompoundDrawablesRelativeWithIntrinsicBounds(
@@ -910,19 +1098,40 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                 typeface = JpFont.get(context)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 setTextColor(theme.getValue(if (i == sel) "onAccent" else if (i == micAt) "accent" else "textPrimary"))
-                if (i == sel) setBackgroundColor(theme.getValue("accent"))
-                // 提案は青枠を残す (消すと余計に浮いた。ユーザー 2026-10-14)
-                else if (i in suggAt) background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 18 * dp
-                    setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("accent"))
-                }, 0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+                val isQuasi = surface != null && input.quasiCandidates.contains(surface)
+                if (isQuasi) {
+                    val bg = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 18 * dp
+                        setColor(theme.getValue(if (i == sel) "accent" else "candidateBg"))
+                        setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("textSecondary"), 2 * dp, 2 * dp)
+                    }
+                    background = bg
+                } else if (i == sel) {
+                    setBackgroundColor(theme.getValue("accent"))
+                } else if (i in suggAt) {
+                    // 提案は青枠を残す (消すと余計に浮いた。ユーザー 2026-10-14)
+                    background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 18 * dp
+                        setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("accent"))
+                    }, 0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+                }
+                if (surface != null && input.inferredCandidates.contains(surface)) {
+                    val dotPx = (5 * dp).toInt().coerceAtLeast(1)
+                    val dot = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(theme.getValue(if (i == sel) "onAccent" else "accent"))
+                        setBounds(0, 0, dotPx, dotPx)
+                    }
+                    setCompoundDrawablesRelative(dot, null, null, null)
+                    compoundDrawablePadding = (4 * dp).toInt()
+                }
                 setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
                 gravity = Gravity.CENTER_VERTICAL
                 setOnClickListener {
                     tick()
                     c.second()
                 }
-                candAt[i]?.let { ci ->
+                candIndex?.let { ci ->
                     val cand = input.candidates.getOrNull(ci) ?: return@let
                     setOnLongClickListener { v ->
                         tick()

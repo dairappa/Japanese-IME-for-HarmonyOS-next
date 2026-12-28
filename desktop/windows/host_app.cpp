@@ -18,6 +18,11 @@
 #include "globals.h"
 #include "host_proto.h"
 #include "input_log.h"
+#include "shortcut_key.h"
+#include "voice_target.h"
+
+#include <chrono>
+#include <filesystem>
 
 using namespace shunti;
 using namespace shunti::win;
@@ -39,6 +44,9 @@ void refresh_engine() {
 
 // アプリ 1 つ分 (パイプの 1 つのつながり)
 struct Session {
+    bool stable = false;   // 版を含めないパイプ (Hello で版を決める)
+    int proto = 0;         // 話す版 (版つきのパイプは最初から決まっている)
+    bool close_after = false;
     std::string app;
     std::unique_ptr<Composer> c;
     Layout layout;
@@ -62,9 +70,13 @@ struct Session {
     void open(const std::string& a) {
         app = a;
         Core& k = core();
-        c = std::make_unique<Composer>(k.conv.ok() ? &k.conv : nullptr, &k.learning, &k.dict);
+        c = std::make_unique<Composer>(k.conv.ok() ? &k.conv : nullptr, &k.learning, &k.dict, user_dir() / L"unknown_words.json");
         if (const size_t kp = k.cached_keep()) { c->set_keep(kp); keep_saved = true; }   // 前に測った打つ速さ
         if (INPUT_LOG_ENABLED) c->perf_hook = [](const char* op, double ms) { perf_log(op, ms); };
+        if (INPUT_LOG_ENABLED)
+            c->set_unk_trace([this](const char* what, const u16& r, const u16& s, const std::string& extra) {
+                if (!c->options.secure_field && !c->options.private_mode) input_log_unk(what, r, s, extra);
+            });
         c->set_style_log(&k.style);
         c->set_rephrase(&k.synonyms, &k.proof);
         c->set_app(app);
@@ -91,6 +103,20 @@ std::string key_name(const KeyEvent& ev) {   // 入力の記録用 (TextService 
 // 書いてよいファイル (設定のフォルダの中だけ)
 bool user_file_allowed(const u16& name) { return name == u"settings.json" || name == u"app_open.tsv"; }
 
+// 戻り値と組み立ての状態の写し (版 proto の形)
+void write_state(wire::Writer& w, Composer& c, bool ret, const u16& ret_str, int proto) {
+    w.b(ret);
+    w.str(ret_str);
+    w.i32(c.state_code());
+    w.b(c.live_waiting());
+    w.str(c.undoable().first);
+    w.str(c.undoable().second);
+    w.str(c.raw_keys());
+    w.b(c.raw_keys_valid());
+    w.str(c.take_commit());
+    wire::put(w, c.view(), proto);
+}
+
 // 1 つの要求を扱って、応答を返す。壊れた要求なら false (つながりを切る)
 bool handle(Session& s, const std::string& in, std::string& out) {
     wire::Reader r(in.data(), in.size());
@@ -98,15 +124,28 @@ bool handle(Session& s, const std::string& in, std::string& out) {
     wire::Writer w;
     bool ret = false;
     u16 ret_str;
+    s.close_after = false;
     std::lock_guard<std::mutex> lock(g_core_mu);
     set_log_app(&s.app);
     struct Reset { ~Reset() { set_log_app(nullptr); } } reset;
     refresh_engine();
+    int agreed = 0;
     if (op == host::Hello) {
-        if (r.u32() != uint32_t(host::PROTO)) return false;
-        const std::string app = r.bytes();
-        if (!r.ok()) return false;
-        s.open(app);
+        std::string app;
+        if (s.stable) {
+            // 版をやりとりして決める (合意できなければ 1 を返して切る)
+            const uint32_t dll_proto = r.u32(), dll_min = r.u32();
+            app = r.bytes();
+            if (!r.ok()) return false;
+            agreed = host::agree_version(int(dll_min), int(dll_proto), host::MIN_PROTO, host::PROTO);
+        } else {
+            if (r.u32() != uint32_t(s.proto)) return false;
+            app = r.bytes();
+            if (!r.ok()) return false;
+            agreed = s.proto;
+        }
+        if (agreed > 0) { s.proto = agreed; s.open(app); }
+        else s.close_after = true;
     } else {
         if (!s.c) return false;
         // 手元の文脈
@@ -116,7 +155,7 @@ bool handle(Session& s, const std::string& in, std::string& out) {
         const uint32_t n = r.count(4);
         s.units.resize(n);
         for (auto& u : s.units) u = r.bytes();
-        if (r.b()) s.c->options = wire::get_options(r);
+        if (r.b()) s.c->options = wire::get_options(r, s.proto);
         if (!r.ok()) return false;
         if (lname != s.layout_name) s.load_layout(lname);
         Composer& c = *s.c;
@@ -175,22 +214,34 @@ bool handle(Session& s, const std::string& in, std::string& out) {
                 break;
             }
             case host::Sync: break;
+            case host::ConfirmInferred: ret = c.confirm_inferred(); break;
+            case host::CancelInferred: c.cancel_inferred(); break;
+            case host::EditInferred: {
+                const u16 rd = r.str(), sf = r.str();
+                if (!r.ok()) return false;
+                ret = c.edit_inferred(rd, sf);
+                break;
+            }
             default: return false;
         }
     }
+    // 応答: 版を含めないパイプの Hello は、先に版のやりとりを返す
+    if (op == host::Hello && s.stable) {
+        w.u8(agreed > 0 ? 0 : 1);
+        w.u32(uint32_t(host::PROTO));
+        w.u32(uint32_t(host::MIN_PROTO));
+        w.u32(uint32_t(host::PROTO));
+        w.u32(uint32_t(agreed));
+        if (agreed <= 0) {   // 合意できない: 版の欄だけ返して切る (DLL はすぐ予備に替える)
+            out.swap(w.buf);
+            return true;
+        }
+    } else {
+        w.u8(0);
+    }
     // 応答: 戻り値と組み立ての状態の写し
     Composer& c = *s.c;
-    w.u8(0);
-    w.b(ret);
-    w.str(ret_str);
-    w.i32(c.state_code());
-    w.b(c.live_waiting());
-    w.str(c.undoable().first);
-    w.str(c.undoable().second);
-    w.str(c.raw_keys());
-    w.b(c.raw_keys_valid());
-    w.str(c.take_commit());
-    wire::put(w, c.view());
+    write_state(w, c, ret, ret_str, s.proto);
     out.swap(w.buf);
     return true;
 }
@@ -214,8 +265,10 @@ bool write_all(HANDLE h, const char* p, DWORD n) {
     return true;
 }
 
-void serve(HANDLE pipe) {
+void serve(HANDLE pipe, int legacy_proto) {
     Session s;
+    s.stable = legacy_proto == 0;
+    s.proto = legacy_proto;
     std::string in, out;
     for (;;) {
         uint32_t len = 0;
@@ -225,6 +278,7 @@ void serve(HANDLE pipe) {
         if (!handle(s, in, out)) break;
         const uint32_t olen = uint32_t(out.size());
         if (!write_all(pipe, reinterpret_cast<const char*>(&olen), 4) || !write_all(pipe, out.data(), olen)) break;
+        if (s.close_after) break;
     }
     {   // 組み立てを消すときも Core に触る (学習の書き出しなど)
         std::lock_guard<std::mutex> lock(g_core_mu);
@@ -234,6 +288,104 @@ void serve(HANDLE pipe) {
     }
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
+}
+
+void listen_on(const std::wstring& name, int legacy_proto) {
+    bool first = true;
+    for (;;) {
+        HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                                       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                       PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, nullptr);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            // 同じ名前のパイプを別の常駐が持っている (更新直後など) こともある。あきらめずに待つ
+            Sleep(first ? 500 : 100);
+            continue;
+        }
+        first = false;
+        if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
+            CloseHandle(pipe);
+            continue;
+        }
+        std::thread(serve, pipe, legacy_proto).detach();
+    }
+}
+
+// ---- 声の入力の長押し (12/25)。キーボード全体を見て、設定で「声の入力」に割り当てた長押しを数え、
+// 今フォーカスのあるアプリの IME に知らせる (voice_target.h)。IME の中だけでは Ctrl だけの押下が届かないアプリがあった
+struct VoiceHook {
+    PressDetector det;
+    std::filesystem::file_time_type seen{};
+    bool any = false;
+    HWND started = nullptr;   // 長押しで知らせた先 (離したときも同じ所へ)
+} g_vh;
+
+void vh_reload() {
+    std::error_code ec;
+    const auto p = user_dir() / L"settings.json";
+    const auto t = std::filesystem::last_write_time(p, ec);
+    if (ec || t == g_vh.seen) return;
+    g_vh.seen = t;
+    Settings st;
+    load_settings(p, st);
+    g_vh.det.clear();
+    g_vh.any = false;
+    for (const auto& sc : st.shortcuts) {
+        if (sc.second != "voice_input") continue;
+        const ShortcutKey k = parse_shortcut_key(sc.first);
+        if (!k.ok || k.press != PressKind::Long) continue;
+        g_vh.det.add_binding(PressKey{normalize_shortcut_vk(k.vk), k.ctrl, k.shift, k.alt}, PressKind::Long);
+        g_vh.any = true;
+    }
+}
+
+void vh_fire(const std::vector<PressDetector::Trigger>& trigs) {
+    for (const auto& t : trigs) {
+        if (t.kind != PressKind::Long) continue;
+        if (t.release) {
+            if (g_vh.started) PostMessageW(g_vh.started, voice_target::kMsgHold, 0, 0);
+            g_vh.started = nullptr;
+            continue;
+        }
+        const voice_target::Target* vt = voice_target::view();
+        if (!vt || !vt->inbox) continue;
+        DWORD fpid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &fpid);
+        if (fpid != vt->pid) continue;   // 前に出ているアプリで shunti IME が使われていない
+        HWND inbox = reinterpret_cast<HWND>(uintptr_t(vt->inbox));
+        if (!IsWindow(inbox)) continue;
+        g_vh.started = inbox;
+        PostMessageW(inbox, voice_target::kMsgHold, 1, 0);
+    }
+}
+
+uint64_t vh_now() { return uint64_t(GetTickCount64()); }
+
+LRESULT CALLBACK vh_proc(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && g_vh.any) {
+        const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(l);
+        if (!(k->flags & LLKHF_INJECTED)) {
+            const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
+            vh_fire(g_vh.det.feed({k->vkCode, down, vh_now()}));
+        }
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+
+void voice_hook_thread() {
+    vh_reload();
+    HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, vh_proc, GetModuleHandleW(nullptr), 0);
+    if (!hk) return;
+    SetTimer(nullptr, 0, 15, nullptr);
+    MSG m;
+    int n = 0;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_TIMER) {
+            vh_fire(g_vh.det.tick(vh_now()));
+            if (++n % 130 == 0) vh_reload();   // 約 2 秒ごとに設定を見る
+        }
+        DispatchMessageW(&m);
+    }
+    UnhookWindowsHookEx(hk);
 }
 
 }  // namespace
@@ -249,22 +401,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         std::lock_guard<std::mutex> lock(g_core_mu);
         refresh_engine();
     }).detach();
-    const std::wstring name = host::pipe_name();
-    bool first = true;
-    for (;;) {
-        HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-                                       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                       PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, nullptr);
-        if (pipe == INVALID_HANDLE_VALUE) {
-            if (first) return 1;   // 同じ名前のパイプを別のプロセスが持っている
-            Sleep(100);
-            continue;
-        }
-        first = false;
-        if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
-            CloseHandle(pipe);
-            continue;
-        }
-        std::thread(serve, pipe).detach();
-    }
+    std::thread(voice_hook_thread).detach();
+    // 版つきの名前のパイプ (すでに入っている古い DLL 用): その版の形で話す
+    for (int v = host::MIN_PROTO; v <= host::PROTO; v++)
+        std::thread([v] { listen_on(host::legacy_pipe_name(v), v); }).detach();
+    // 版を含めない名前のパイプ (Hello で版を決める)
+    listen_on(host::pipe_name(), 0);
+    return 0;
 }

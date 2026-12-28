@@ -68,8 +68,12 @@ bool write_file_atomic(const fs::path& p, const std::string& data) {
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size() && fflush(f) == 0 && SYNC_FILE(f) == 0;
     ok = fclose(f) == 0 && ok;
     if (!ok) { fs::remove(tmp, ec); return false; }
+    // 書き換えたら時刻を必ず進める。速い PC では前の保存と同じ時刻になり、ほかの所が読み直さなかった (12/23 Arm の runner)
+    const fs::file_time_type before = fs::last_write_time(p, ec);
+    const bool had = !ec;
     fs::rename(tmp, p, ec);
     if (ec) { fs::remove(tmp, ec); return false; }
+    if (had && fs::last_write_time(p, ec) <= before && !ec) fs::last_write_time(p, before + std::chrono::milliseconds(1), ec);
     return true;
 }
 
@@ -157,11 +161,9 @@ int recent_cut(const fs::path& dir, long long since, const std::string& kinds) {
 
 // ---------------------------------------------------------------- 学習
 
-void Learning::note_commit(const u16& reading, const u16& surface, const u16& ctx) {
-    u16 c = ctx;
-    for (auto& ch : c) if (ch == u'\t' || ch == u'\n' || ch == u'\r') ch = u' ';
-    recent_add(file_.parent_path(), {"C", to_utf8(reading), to_utf8(surface), to_utf8(c)});
-}
+// 確定した文は残さない (12/25 ユーザー: 打った文を PC に保存しない)。AI学習は確定したその場で 1 歩学ぶだけ。
+// 前の版が残した C 行は、設定の「左の期間の AI用データを消去」で消せる
+void Learning::note_commit(const u16&, const u16&, const u16&) {}
 
 void Learning::refresh() {
     fs::file_time_type t{};
@@ -378,15 +380,33 @@ Learning::Undo Learning::record(const u16& reading, const u16& surface, int add,
     if (!e) {
         if (entries_.size() >= MAX_READINGS) {
             // 回数が少なく長く使っていない読みを捨てる (回数 1 は 30 日ぶん。20 回以上は同じ扱い)
+            // 消した候補 (回数 -1) と、読みに関係なく隠す表記の行 (読みが空) は捨てない
             const int t = today();
             auto score = [&](const Entry& x) {
                 int m = 0;
                 for (auto& c : x.counts) m = std::max(m, c.second);
                 return std::min(m / 2, 20) * 30 - (x.day > 0 ? t - x.day : 365);
             };
-            auto weakest = std::min_element(entries_.begin(), entries_.end(), [&](const Entry& a, const Entry& b) { return score(a) < score(b); });
-            entries_.erase(weakest);
-            reindex();
+            Entry* weakest = nullptr;
+            int weak_score = 0;
+            for (auto& x : entries_) {
+                if (x.reading.empty()) continue;
+                bool has_hidden = false;
+                for (auto& c : x.counts) if (c.second < 0) has_hidden = true;
+                if (has_hidden) continue;
+                const int sc = score(x);
+                if (!weakest || sc < weak_score) { weakest = &x; weak_score = sc; }
+            }
+            if (weakest) {
+                const size_t i = size_t(weakest - entries_.data());
+                const size_t last = entries_.size() - 1;
+                idx_.erase(entries_[i].reading);
+                if (i != last) {
+                    entries_[i] = std::move(entries_[last]);
+                    idx_[entries_[i].reading] = i;
+                }
+                entries_.pop_back();
+            }
         }
         entries_.push_back({reading, {}});
         idx_[reading] = entries_.size() - 1;
@@ -752,10 +772,59 @@ const Godan* godan_of(char16_t last) {
 bool ends_with(const u16& s, const u16& t) { return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0; }
 }  // namespace
 
+namespace {
+void parse_entries(const std::string& s, std::vector<UserDict::Entry>& out) {
+    json::Value v;
+    if (!json::Parser(s).parse(v) || v.type != json::Value::Array) return;
+    for (auto& o : v.arr) {
+        if (o.type != json::Value::Object) continue;
+        UserDict::Entry e{from_utf8(o.get_str("r")), from_utf8(o.get_str("w")), o.get_str("p", "noun"), o.get_str("g"), o.get_str("k")};
+        if (!e.reading.empty() && !e.word.empty()) out.push_back(std::move(e));
+    }
+}
+}  // namespace
+
+// 追加の辞書: userdict.d の *.json を名前の順に読む。シンボリックリンクの先も読む (Git で管理している辞書を指せるように)。
+// 壊れたファイルは飛ばすだけで、書き換えも退避もしない (持ち主の物なので)
+bool UserDict::refresh_extras() {
+    // 打つたびに呼ばれるので、フォルダを見るのは 2 秒に 1 回まで (最初の 1 回はすぐ)
+    const auto now = std::chrono::steady_clock::now();
+    if (extras_checked_ && now - extras_at_ < std::chrono::seconds(2)) return false;
+    extras_checked_ = true;
+    extras_at_ = now;
+    std::error_code ec;
+    const fs::path dir = extra_dir();
+    std::vector<fs::path> files;
+    if (fs::is_directory(dir, ec))
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            const fs::path& p = it->path();
+            std::error_code e2;
+            if (p.extension() == ".json" && fs::is_regular_file(p, e2)) files.push_back(p);
+        }
+    std::sort(files.begin(), files.end());
+    std::string sig;
+    for (auto& p : files) {
+        std::error_code e2;
+        const auto sz = fs::file_size(p, e2);
+        const auto t = fs::last_write_time(p, e2);
+        sig += p.filename().string() + '\t' + std::to_string(e2 ? 0 : sz) + '\t' + std::to_string(t.time_since_epoch().count()) + '\n';
+    }
+    if (sig == extras_sig_) return false;
+    extras_sig_ = std::move(sig);
+    extras_.clear();
+    for (auto& p : files) {
+        std::string s;
+        if (read_file(p, s)) parse_entries(s, extras_);
+    }
+    version_++;
+    return true;
+}
+
 bool UserDict::refresh() {
+    const bool extra = refresh_extras();
     fs::file_time_type t{};
     bool exists = stamp_of(file_, t);
-    if (loaded_ && (!exists || t == stamp_)) return false;
+    if (loaded_ && (!exists || t == stamp_)) return extra;
     std::string s;
     if (!read_or_missing(file_, s)) return false;
     loaded_ = true;
@@ -765,11 +834,7 @@ bool UserDict::refresh() {
     if (!exists && s.empty()) return true;
     json::Value v;
     if (!json::Parser(s).parse(v) || v.type != json::Value::Array) { keep_broken(file_); return true; }
-    for (auto& o : v.arr) {
-        if (o.type != json::Value::Object) continue;
-        Entry e{from_utf8(o.get_str("r")), from_utf8(o.get_str("w")), o.get_str("p", "noun"), o.get_str("g"), o.get_str("k")};
-        if (!e.reading.empty() && !e.word.empty()) entries_.push_back(std::move(e));
-    }
+    parse_entries(s, entries_);
     return true;
 }
 
@@ -779,7 +844,7 @@ static u16 reading_key(const u16& r) { return to_halfwidth_ascii(r); }
 std::vector<u16> UserDict::lookup(const u16& reading) const {
     std::vector<u16> out;
     const u16 k = reading_key(reading);
-    for (auto& e : entries_) if (reading_key(e.reading) == k) out.push_back(e.word);
+    each([&](const Entry& e) { if (reading_key(e.reading) == k && std::find(out.begin(), out.end(), e.word) == out.end()) out.push_back(e.word); });
     return out;
 }
 
@@ -879,6 +944,33 @@ std::vector<std::string> UserDict::packs() const {
 // (読み, 表記) を 1 つの鍵に (表の検索用。読みにも表記にも 0 の字は入らない)
 static u16 pair_key(const u16& r, const u16& w) { return r + u16(1, u'\0') + w; }
 
+int UserDict::add_missing(const std::vector<std::pair<u16, u16>>& items, const std::string& pack, const std::string& pos) {
+    refresh();
+    std::unordered_set<u16> have;
+    have.reserve(entries_.size() * 2 + items.size() + 16);
+    for (auto& e : entries_) have.insert(pair_key(e.reading, e.word));
+    int n = 0;
+    for (auto& it : items) {
+        Entry en;
+        if (!make_entry(it.first, it.second, pos, "", pack, en).empty()) continue;
+        if (!have.insert(pair_key(en.reading, en.word)).second) continue;
+        entries_.push_back(std::move(en));
+        n++;
+    }
+    if (n) save();
+    return n;
+}
+
+bool UserDict::remove_from_pack(const u16& reading, const u16& word, const std::string& pack) {
+    refresh();
+    auto it = std::find_if(entries_.begin(), entries_.end(),
+                           [&](const Entry& e) { return e.reading == reading && e.word == word && e.pack == pack; });
+    if (it == entries_.end()) return false;
+    entries_.erase(it);
+    save();
+    return true;
+}
+
 int UserDict::move_to_pack(const std::vector<std::pair<u16, u16>>& items, const std::string& pack) {
     refresh();
     std::unordered_set<u16> want;
@@ -912,7 +1004,7 @@ int UserDict::remove_pack(const std::string& name, bool with_words) {
 
 // まとめて登録: MS-IME の「一覧の出力」(読み<TAB>語句<TAB>品詞、! で始まる行は説明) や、読み,語句,品詞 の CSV。
 // 返り値: (登録できた数, 登録できなかった行の説明)
-std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack) {
+std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack, bool trim_surface) {
     // 読み直し・重なりの確かめ・保存はまとめて 1 回 (1 語ごとにファイル全体を書き直していて、8000 語で 2 分止まった。2026-11-18)
     refresh();
     std::unordered_set<u16> have;
@@ -958,7 +1050,7 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
         if (f.size() < 2) { bad.push_back(std::to_string(line_no) + " 行目: 読みと語句がありません"); continue; }
         auto pg = pos_from_label(f.size() >= 3 ? f[2] : u16());
         Entry en;
-        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en);
+        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en, trim_surface);
         if (err.empty()) {
             if (!have.insert(pair_key(en.reading, en.word)).second) continue;   // もう登録してある
             entries_.push_back(std::move(en));
@@ -1090,12 +1182,12 @@ void UserDict::build_latin() const {
     if (latin_ok_ && latin_ver_ == version_) return;
     latin_.clear();
     latin_map_.clear();
-    for (auto& e : entries_) {
+    each([&](const Entry& e) {
         u16 k = latin_key(e.word);
-        if (k.size() < 2) continue;
+        if (k.size() < 2) return;
         latin_map_.emplace(k, e.word);   // 同じ綴りが 2 つあれば先の語 (前の探し方と同じ)
         latin_.push_back({std::move(k), e.word});
-    }
+    });
     latin_ver_ = version_;
     latin_ok_ = true;
 }
@@ -1111,10 +1203,11 @@ u16 UserDict::latin_find(const u16& key) const {
     return f == latin_map_.end() ? u16() : f->second;
 }
 
-std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack) {
+std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack,
+                          bool trim_surface) {
     refresh();
     Entry en;
-    std::string err = make_entry(reading, word, pos, group, pack, en);
+    std::string err = make_entry(reading, word, pos, group, pack, en, trim_surface);
     if (!err.empty()) return err;
     for (auto& e : entries_) if (e.reading == en.reading && e.word == en.word) return "もう登録してあります";
     entries_.push_back(std::move(en));
@@ -1122,14 +1215,15 @@ std::string UserDict::add(const u16& reading, const u16& word, const std::string
     return "";
 }
 
-std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const {
+std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack,
+                                 Entry& out, bool trim_surface) const {
     auto trim = [](u16 s) {
         while (!s.empty() && (s.back() == u' ' || s.back() == 0x3000)) s.pop_back();
         size_t i = 0;
         while (i < s.size() && (s[i] == u' ' || s[i] == 0x3000)) i++;
         return s.substr(i);
     };
-    u16 r = to_hiragana(trim(reading0)), w = trim(word0);
+    u16 r = to_hiragana(trim(reading0)), w = trim_surface ? trim(word0) : word0;
     // 英字の語 (ShuntiLettuce・shuntIME): 読みを空にすると、打ったままの綴り (小文字・空白なし) を読みにする。
     // ローマ字で英字のまま打つと出る (エンジンの英字の辺・打ち切った綴りが同じなら候補の 2 番目。2026-10-23)
     std::string p = pos;
@@ -1196,7 +1290,7 @@ void UserDict::save() {
 
 std::vector<UserDict::Form> UserDict::engine_forms() const {
     std::vector<Form> out;
-    for (auto& e : entries_) {
+    each([&](const Entry& e) {
         const u16& r = e.reading;
         const u16& w = e.word;
         auto stem = [&](const u16& tr, const u16& ts, const u16& suf) {
@@ -1225,7 +1319,7 @@ std::vector<UserDict::Form> UserDict::engine_forms() const {
             if (rh != r) out.push_back({rh, w, t.r, t.s, whole});
             if (rf != r && rf != rh) out.push_back({rf, w, t.r, t.s, whole});
         }
-    }
+    });
     return out;
 }
 
