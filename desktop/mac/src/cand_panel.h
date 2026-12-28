@@ -20,6 +20,8 @@ struct PanelContent {
     std::vector<u16> head;           // 上に 1 行ずつ出すもの (提案・文の流れの続き)
     int head_sel = -1;
     NSString* head_label = nil;      // その見出し
+    u16 strip;                       // 一番上に出す、打ったままの読み (ライブ変換のとき)
+    u16 notice;                      // 新語追加の確認の本文 (あれば、これとボタンだけを出す)
     TreeInput tree;                  // 候補の木 (nodes が空なら一覧で出す)
 };
 
@@ -28,7 +30,7 @@ public:
     static CandPanel& shared();   // 窓は 1 つを使い回す
     // line = 入力中の字の画面上の四角 (原点は左下)。owner = 出した人 (hide で、ほかの人の窓を消さないため)
     void show(const void* owner, const PanelContent& c, NSRect line, NSInteger level, std::function<void(int)> on_cand,
-              std::function<void(int)> on_head);
+              std::function<void(int)> on_head, std::function<void(int)> on_notice = nullptr);   // on_notice: 0 = 追加、1 = キャンセル
     void hide(const void* owner);
     bool visible() const;
     void set_theme(const std::string& theme);   // auto (macOS に合わせる)・light・dark

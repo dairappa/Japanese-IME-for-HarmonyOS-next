@@ -11,7 +11,9 @@
 #include <cstdlib>
 #include <sstream>
 
+#include "../../core/datetime.h"
 #include "cand_panel.h"
+#include "defaults.h"
 
 namespace fs = std::filesystem;
 
@@ -21,6 +23,11 @@ namespace mac {
 fs::path data_dir() {
     if (const char* e = getenv("SHUNTI_DATA_DIR"); e && *e) return e;
     return NSBundle.mainBundle.resourcePath.fileSystemRepresentation;
+}
+
+fs::path layouts_dir() {
+    if (const char* e = getenv("SHUNTI_LAYOUTS_DIR"); e && *e) return e;
+    return data_dir() / "layouts";
 }
 
 namespace {
@@ -104,6 +111,9 @@ void Core::refresh_settings() {
     if (!settings.refresh() && applied_) return;
     applied_ = true;
     const Settings& s = settings.get();
+    cand_tree_ = cand_tree_on(user_dir(), s);
+    g_date_style.full_paren = s.date_full_paren;   // 日付の候補の形
+    g_date_style.top = s.date_top;
     use_model(s.model);
     conv.set_suggest(true);
     conv.set_latin(s.latin_auto);
@@ -120,7 +130,9 @@ void Core::apply(Composer& c) const {
     o.live_commit = s.live_commit;
     o.live_display = s.live_display;
     o.live_wait = s.live_wait;
-    o.cand_tree = s.cand_tree;
+    o.cand_tree = cand_tree_;
+    o.learn_unknown_words = s.learn_unknown_words;
+    o.infer_readings = s.infer_readings && s.learn_unknown_words;
     o.rephrase = s.rephrase;
     o.proofread = s.proofread;
     o.space_literal = s.space_literal;

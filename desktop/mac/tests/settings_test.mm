@@ -48,11 +48,14 @@ int main(int argc, const char* argv[]) {
         const auto dir = mac::user_dir();
         std::filesystem::remove(dir / "settings.json");
         std::filesystem::remove(dir / "userdict.json");
+        std::filesystem::create_directories(dir / "userdict.d");
+        write_file_atomic(dir / "userdict.d" / "extra.json", "[{\"r\":\"ついか\",\"w\":\"追加辞書の語\"}]");
         ShuntiSettingsController* c = [[ShuntiSettingsController alloc] init];
         NSTabView* tabs = c.tabs;
 
         [tabs selectTabViewItemAtIndex:0];
         NSView* v = tabs.selectedTabViewItem.view;
+        check("tree on by default", [(NSButton*)find(v, NSButton.class, @"変換候補をツリー状に表示する") state] == NSControlStateValueOn);
         choose(v, @"軽量 (XS6)");
         choose(v, @"打つ手が止まってから");
         choose(v, @"，．");
@@ -69,6 +72,20 @@ int main(int argc, const char* argv[]) {
         check("others keep default", s.live && s.space_fullwidth && s.latin_auto);
 
         [tabs selectTabViewItemAtIndex:1];
+        v = tabs.selectedTabViewItem.view;
+        check("layouts listed", [(NSPopUpButton*)find(v, NSPopUpButton.class, @"ローマ字 (標準)") numberOfItems] == 34);
+        choose(v, @"NICOLA (親指シフト)");
+        choose(v, @"スペース・かな");
+        choose(v, @"直接入力 (すぐ確定)");
+        choose(v, @"2026/1/7");
+        [(NSButton*)find(v, NSButton.class, @"日付の曜日のカッコを全角にする") performClick:nil];
+        load_settings(dir / "settings.json", s);
+        check("layout and details", s.layout == "nicola" && s.layout_thumbs == 2 && s.numpad == 3 && s.date_top == 7 && s.date_full_paren);
+        choose(v, @"ローマ字 (標準)");
+        load_settings(dir / "settings.json", s);
+        check("layout off", s.layout.empty());
+
+        [tabs selectTabViewItemAtIndex:2];
         v = tabs.selectedTabViewItem.view;
         auto add = [&](NSString* r, NSString* w, NSString* pos) {
             [(NSTextField*)find(v, NSTextField.class, @"読み (ひらがな)") setStringValue:r];
@@ -93,17 +110,31 @@ int main(int argc, const char* argv[]) {
                 [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
                     writeToFile:[NSString stringWithFormat:@"%s/settings_%ld.png", argv[1], long(i)] atomically:YES];
             }
-            [tabs selectTabViewItemAtIndex:1];
+            [tabs selectTabViewItemAtIndex:2];
         }
         [t selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         [(NSButton*)find(v, NSButton.class, @"選んだ語を削除") performClick:nil];
         d.refresh();
         check("remove word", d.entries().size() == 1 && t.numberOfRows == 1);
 
-        [tabs selectTabViewItemAtIndex:2];
+        // パック: 見る所を替えると、一覧と追加する先が替わる
+        d.move_to_pack({{u"ぐぐる", u"ググる"}}, "仕事");
+        [c windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:nil]];
+        choose(v, @"仕事 (1)");
+        check("pack scope", t.numberOfRows == 1 && [(NSButton*)find(v, NSButton.class, @"名前を変える…") isEnabled]);
+        add(@"ぎじろく", @"議事録", @"名詞");
+        d.refresh();
+        check("add into pack", t.numberOfRows == 2 && d.entries().back().pack == "仕事");
+        choose(v, @"未収録 (0)");
+        check("loose scope", t.numberOfRows == 0 && ![(NSButton*)find(v, NSButton.class, @"名前を変える…") isEnabled]);
+        choose(v, @"追加の辞書 (読むだけ) (1)");
+        check("extra dictionary is read only", t.numberOfRows == 1 && ![(NSButton*)find(v, NSButton.class, @"追加") isEnabled]);
+
+        [tabs selectTabViewItemAtIndex:3];
         [(NSButton*)find(tabs.selectedTabViewItem.view, NSButton.class, @"学習を一時的に止める") performClick:nil];
+        [(NSButton*)find(tabs.selectedTabViewItem.view, NSButton.class, @"未知語を覚える") performClick:nil];
         load_settings(dir / "settings.json", s);
-        check("private mode", s.private_mode && s.model == "light");
+        check("private mode", s.private_mode && !s.learn_unknown_words && s.infer_readings && s.model == "light");
         printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     }
     return failures ? 1 : 0;

@@ -52,6 +52,11 @@ add_executable(keys_test tests/keys_test.cpp src/keys.cpp)
 target_link_libraries(keys_test PRIVATE shunti_core)
 add_test(NAME keys COMMAND keys_test)
 
+# キー配列 (これも Cocoa を使わない)
+add_executable(layout_test tests/layout_test.cpp src/layout_input.cpp)
+target_link_libraries(layout_test PRIVATE shunti_core)
+add_test(NAME layout COMMAND layout_test ${ROOT}/desktop/layouts ${CMAKE_CURRENT_BINARY_DIR}/work_layout)
+
 # 候補の木の配置 (これも Cocoa を使わない)
 add_executable(tree_test tests/tree_test.cpp src/tree_layout.cpp)
 target_link_libraries(tree_test PRIVATE shunti_core)
@@ -67,7 +72,7 @@ set(CMAKE_OBJCXX_STANDARD 17)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(BUNDLE_ID com.shunti.inputmethod.ShuntiIME)   # macOS の決まりで inputmethod を含める
 
-add_library(shunti_mac STATIC src/keys.cpp src/tree_layout.cpp src/core.mm src/cand_panel.mm src/session.mm)
+add_library(shunti_mac STATIC src/keys.cpp src/layout_input.cpp src/tree_layout.cpp src/core.mm src/cand_panel.mm src/session.mm)
 target_compile_options(shunti_mac PUBLIC $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -Wall)
 target_link_libraries(shunti_mac PUBLIC shunti_core "-framework Cocoa" "-framework InputMethodKit" "-framework Carbon")
 
@@ -81,7 +86,7 @@ set_source_files_properties(resources/en.lproj/InfoPlist.strings PROPERTIES MACO
 set_target_properties(ShuntiIME PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in)
 
 # 設定アプリ (ShuntiIME.app の中に入れる。入力メニューから開く)
-add_library(shunti_settings STATIC src/settings_window.mm)
+add_library(shunti_settings STATIC src/settings_window.mm src/layout_input.cpp)
 target_compile_options(shunti_settings PUBLIC $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -Wall)
 target_link_libraries(shunti_settings PUBLIC shunti_core "-framework Cocoa" "-framework UniformTypeIdentifiers")
 add_executable(ShuntiSettings MACOSX_BUNDLE src/settings_main.mm icons/shunti.icns)
@@ -104,6 +109,7 @@ string(REPLACE "(Windows 版)" "(Mac 版)" LICENSE_TEXT "${LICENSE_TEXT}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt "${LICENSE_TEXT}")
 add_custom_command(TARGET ShuntiIME POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DATA} ${CMAKE_CURRENT_BINARY_DIR}/LICENSE.txt $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Resources
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${ROOT}/desktop/layouts $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Resources/layouts
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications
   COMMAND ditto $<TARGET_BUNDLE_DIR:ShuntiSettings> $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications/ShuntiSettings.app
   COMMAND codesign --force --sign - $<TARGET_BUNDLE_CONTENT_DIR:ShuntiIME>/Applications/ShuntiSettings.app
@@ -115,10 +121,10 @@ add_executable(session_test tests/session_test.mm)
 target_link_libraries(session_test PRIVATE shunti_mac)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/shots)
 add_test(NAME session COMMAND session_test ${CMAKE_CURRENT_BINARY_DIR}/shots)
-set_tests_properties(session PROPERTIES ENVIRONMENT "SHUNTI_DATA_DIR=${RAWFILE};SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_session")
+set_tests_properties(session PROPERTIES ENVIRONMENT "SHUNTI_DATA_DIR=${RAWFILE};SHUNTI_LAYOUTS_DIR=${ROOT}/desktop/layouts;SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_session")
 
 # 設定の窓を動かす試験
 add_executable(settings_test tests/settings_test.mm)
 target_link_libraries(settings_test PRIVATE shunti_settings)
 add_test(NAME settings COMMAND settings_test ${CMAKE_CURRENT_BINARY_DIR}/shots)
-set_tests_properties(settings PROPERTIES ENVIRONMENT "SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_settings")
+set_tests_properties(settings PROPERTIES ENVIRONMENT "SHUNTI_LAYOUTS_DIR=${ROOT}/desktop/layouts;SHUNTI_USER_DIR=${CMAKE_CURRENT_BINARY_DIR}/work_settings")

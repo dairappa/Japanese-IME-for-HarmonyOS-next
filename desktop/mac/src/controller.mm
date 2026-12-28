@@ -59,7 +59,8 @@ static bool select_ascii_layout() {
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {
-    return NSEventMaskKeyDown | (key_trace_on() ? NSEventMaskKeyUp : 0);
+    // 離した通知は、同時押しのキー配列のときだけ受け取る (届かなくても動く。layout_input.h)
+    return NSEventMaskKeyDown | (key_trace_on() || !core().settings.get().layout.empty() ? NSEventMaskKeyUp : 0);
 }
 
 - (BOOL)handleEvent:(NSEvent*)event client:(id)sender {

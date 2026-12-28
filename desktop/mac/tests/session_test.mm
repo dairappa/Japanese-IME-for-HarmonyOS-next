@@ -6,12 +6,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <set>
 
 #include "../src/cand_panel.h"
 #include "../src/core.h"
 #include "../src/session.h"
 
 using namespace shunti::mac;
+using shunti::u16;
 
 // 入力欄の代わり。Session が使うものだけを持つ
 @interface FakeClient : NSObject
@@ -20,6 +22,7 @@ using namespace shunti::mac;
 @property(nonatomic) NSRange markedSelection;
 @property(nonatomic) NSString* mode;
 @property(nonatomic) NSRect line;
+@property(nonatomic) NSRange erased;           // 空の文で置き換えられた範囲
 @property(nonatomic) NSRange selection;        // 文字を選んでいるとき (無ければ末尾)
 @end
 
@@ -34,6 +37,7 @@ using namespace shunti::mac;
     return self;
 }
 - (void)insertText:(id)s replacementRange:(NSRange)r {
+    if ([s length] == 0) _erased = r;
     [_text appendString:[s isKindOfClass:NSAttributedString.class] ? [s string] : s];
     _marked = [[NSAttributedString alloc] init];
 }
@@ -87,6 +91,22 @@ struct Driver {
     }
 };
 
+// 設定を書く。元にするのは共通の既定に、Mac 版の既定 (ツリー表示オン) を足したもの
+static shunti::Settings base() {
+    shunti::Settings s;
+    s.cand_tree = true;
+    return s;
+}
+static void save(const shunti::Settings& s) { shunti::save_settings(user_dir() / "settings.json", s); }
+
+static void spin(double sec) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:sec]]; }
+
+static void click(NSView* v, NSPoint at) {
+    const NSPoint p = [v convertPoint:at toView:nil];
+    [v mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:p modifierFlags:0 timestamp:0 windowNumber:v.window.windowNumber
+                                   context:nil eventNumber:0 clickCount:1 pressure:0]];
+}
+
 static void snapshot(const char* dir, NSString* name, NSAppearanceName look) {
     NSView* v = CandPanel::shared().view();
     v.appearance = [NSAppearance appearanceNamed:look];
@@ -100,12 +120,14 @@ static void snapshot(const char* dir, NSString* name, NSAppearanceName look) {
 int main(int argc, const char* argv[]) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if (getenv("SHUNTI_USER_DIR")) std::filesystem::remove(user_dir() / "settings.json");   // 設定を保存していない人の既定から始める
         if (!getenv("SHUNTI_USER_DIR") || !core().conv.ok()) {
             fprintf(stderr, "SHUNTI_USER_DIR と SHUNTI_DATA_DIR (辞書とモデル) を決めてください\n");
             return 2;
         }
         // 前の試験の学習を引き継がない
         core().learning.clear();
+        for (const char* f : {"unknown_words.json", "userdict.json"}) std::filesystem::remove(user_dir() / f);
         auto& panel = CandPanel::shared();
 
         {
@@ -226,10 +248,19 @@ int main(int argc, const char* argv[]) {
             same("live waits", d.c.marked.string, @"きょうはいいてんき");
             [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
             same("live after wait", d.c.marked.string, @"今日はいい天気");
+            const CGFloat with_strip = NSHeight(panel.view().bounds);
+            if (argc > 1) snapshot(argv[1], @"strip", NSAppearanceNameAqua);
             d.enter();
             same("live commit", d.take(), @"今日はいい天気");
+            s.typed_strip = false;
+            save(s);
+            d.type("kyouhaiitenki");
+            spin(0.5);
+            check("reading strip", NSHeight(panel.view().bounds) < with_strip);
+            d.enter();
+            d.take();
             std::filesystem::remove(user_dir() / "romaji.tsv");
-            shunti::save_settings(user_dir() / "settings.json", shunti::Settings());
+            save(base());
         }
         {
             Driver d;   // 長い文: 木が画面からはみ出さず、文節を移っても出たまま
@@ -264,7 +295,7 @@ int main(int argc, const char* argv[]) {
                                        windowNumber:v.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0]];
             d.enter();
             same("list click selects first", d.take(), first);
-            shunti::save_settings(user_dir() / "settings.json", shunti::Settings());
+            save(base());
         }
         {
             Driver d;   // 画面の下の端では、候補の窓を字の上に出す
@@ -274,6 +305,92 @@ int main(int argc, const char* argv[]) {
             const NSRect f = panel.view().window.frame;
             check("panel above at bottom", NSMinY(f) >= NSMaxY(d.c.line));
             d.enter();
+        }
+        {
+            // キー配列: 押している間の物理キーは held で偽る
+            std::set<uint16_t> held;
+            auto key = [&](Driver& d, uint16_t code, NSEventType type, NSEventModifierFlags f = 0) {
+                NSEvent* e = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime
+                                          windowNumber:0 context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:code];
+                return d.s.key(e, d.client());
+            };
+            auto s = base();
+            s.layout = "naginata";
+            save(s);
+            Driver d;
+            d.s.key_held = [&](uint16_t c) { return held.count(c) > 0; };
+            // notify = 離した通知が届く。届かなくても、押しているかを尋ねて同じになる
+            auto chord = [&](std::initializer_list<uint16_t> ks, bool notify) {
+                for (uint16_t k : ks) { held.insert(k); check("layout eats", key(d, k, NSEventTypeKeyDown)); }
+                spin(0.06);
+                for (uint16_t k : ks) { held.erase(k); if (notify) check("layout eats up", key(d, k, NSEventTypeKeyUp)); }
+                spin(0.06);
+            };
+            chord({kVK_ANSI_J, kVK_ANSI_F}, false);
+            same("naginata chord", d.c.marked.string, @"が");
+            chord({kVK_ANSI_J}, false);
+            same("naginata single", d.c.marked.string, @"があ");
+            chord({kVK_ANSI_U}, false);
+            same("naginata backspace", d.c.marked.string, @"が");
+            chord({kVK_ANSI_J, kVK_ANSI_F}, true);
+            same("naginata with key up", d.c.marked.string, @"がが");
+            held.insert(kVK_ANSI_J);
+            key(d, kVK_ANSI_J, NSEventTypeKeyDown);
+            d.enter();   // 決まる前に Enter
+            held.clear();
+            same("enter after pending", d.take(), @"ががあ");
+            d.c.text = [@"文字" mutableCopy];
+            chord({kVK_ANSI_U}, true);
+            check("backspace when idle", d.c.erased.length == 1 && d.c.erased.location == 1);
+            check("command passes", !key(d, kVK_ANSI_S, NSEventTypeKeyDown, NSEventModifierFlagCommand));
+            d.take();
+
+            s.layout = "azik";
+            save(s);
+            d.type("kz");
+            same("azik", d.c.marked.string, @"かん");
+            d.s.finish(d.client());
+            d.take();
+            s.layout = "onishi";
+            save(s);
+            chord({kVK_ANSI_W}, true);   // w の位置は l
+            check("onishi", [d.c.marked.string isEqualToString:@"l"] || [d.c.marked.string isEqualToString:@"ｌ"], d.c.marked.string);
+            d.press(kVK_Escape, @"\x1b");
+            d.press(kVK_Escape, @"\x1b");
+            save(base());
+        }
+        {
+            Driver d;   // 新語追加の確認 (core_test の unknown notice と同じ打ち方)
+            u16 tsv = u"しゅん\t俊\nち\t値\n";
+            for (int i = 0; i < 40; i++) tsv += u"しゅんち\t亜" + u16(1, char16_t(0x4E00 + i)) + u"\n";
+            core().dict.refresh();
+            check("dict seeded", core().dict.import_text(tsv).first == 42);
+            auto play = [&] {
+                d.type("shunchi");
+                d.press(kVK_Escape, @"\x1b");
+                d.type("shun ");
+                d.enter();
+                d.type("chi ");
+                d.enter();
+                return d.take();
+            };
+            auto registered = [&] {
+                core().dict.refresh();
+                for (auto& e : core().dict.entries()) if (e.word == u"俊値" && e.pack == shunti::UNKNOWN_WORD_PACK) return true;
+                return false;
+            };
+            same("notice pieces", play(), @"俊値");
+            check("notice shown", panel.visible());
+            if (argc > 1) {
+                snapshot(argv[1], @"notice_light", NSAppearanceNameAqua);
+                snapshot(argv[1], @"notice_dark", NSAppearanceNameDarkAqua);
+            }
+            check("esc closes notice", d.press(kVK_Escape, @"\x1b") && !panel.visible() && !registered());
+            std::filesystem::remove(user_dir() / "unknown_words.json");
+            play();
+            NSView* v = panel.view();
+            click(v, NSMakePoint(26, NSMaxY(v.bounds) - 16));   // 左のボタン = 追加
+            check("add registers word", !panel.visible() && registered());
         }
         printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     }

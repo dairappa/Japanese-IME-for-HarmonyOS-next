@@ -12,15 +12,17 @@ static NSString* ns(const u16& s) {
 
 namespace {
 constexpr CGFloat kPad = 5, kRowPad = 3, kNumWidth = 20, kNoteGap = 14, kSide = 8, kMaxWidth = 640;
-struct Row { NSRect rect; int index; bool head; };
+enum class RowKind { Cand, Head, Button };
+struct Row { NSRect rect; int index; RowKind kind; };
+NSString* const kButtons[] = {@"追加", @"キャンセル"};   // 新語追加の確認
 }  // namespace
 
 @interface ShuntiCandView : NSView {
 @public
     PanelContent content_;
-    std::function<void(int)> on_cand_, on_head_;
+    std::function<void(int)> on_cand_, on_head_, on_notice_;
     std::vector<Row> rows_;
-    NSRect label_rect_, foot_rect_;
+    NSRect label_rect_, foot_rect_, strip_rect_, notice_rect_;
     TreeLayout tree_;       // 候補の木を出しているとき
     CGFloat scroll_;        // 木が画面より広いとき、左に隠す幅
 }
@@ -69,6 +71,40 @@ static NSSize tree_text_size(const u16& t, TreeFont f) {
 
 - (BOOL)isTree { return !content_.tree.nodes.empty(); }
 
+// 新語追加の確認: 見出し・本文・ボタン
+- (NSSize)relayoutNotice {
+    const CGFloat small_h = std::ceil(small_font().ascender - small_font().descender) + 4;
+    const CGFloat text_h = std::ceil(main_font().ascender - main_font().descender) + 6;
+    CGFloat buttons = 0;
+    for (NSString* b : kButtons) buttons += text_width(b, small_font()) + 24 + (buttons > 0 ? 6 : 0);
+    const CGFloat w = std::min(kMaxWidth, std::max(text_width(ns(content_.notice), main_font()), buttons) + kSide * 2);
+    CGFloat y = kPad + 2;
+    label_rect_ = NSMakeRect(kPad + kSide, y, w - kSide * 2, small_h);
+    y += small_h;
+    notice_rect_ = NSMakeRect(kPad + kSide, y, w - kSide * 2 + 1, text_h);
+    y += text_h + 4;
+    CGFloat x = kPad + kSide;
+    for (int i = 0; i < 2; i++) {
+        const CGFloat bw = text_width(kButtons[i], small_font()) + 24;
+        rows_.push_back({NSMakeRect(x, y, bw, small_h + 4), i, RowKind::Button});
+        x += bw + 6;
+    }
+    return NSMakeSize(w + kPad * 2, y + small_h + 4 + kPad + 3);
+}
+
+- (void)drawNotice {
+    [@"新語追加" drawInRect:label_rect_ withAttributes:attrs(small_font(), NSColor.secondaryLabelColor)];
+    [ns(content_.notice) drawInRect:notice_rect_ withAttributes:attrs(main_font(), NSColor.labelColor)];
+    for (const Row& r : rows_) {
+        const bool main = r.index == 0;
+        [(main ? NSColor.controlAccentColor : NSColor.quaternaryLabelColor) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r.rect xRadius:5 yRadius:5] fill];
+        NSDictionary* a = attrs(small_font(), main ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor);
+        const NSSize z = [kButtons[r.index] sizeWithAttributes:a];
+        [kButtons[r.index] drawAtPoint:NSMakePoint(NSMidX(r.rect) - z.width / 2, NSMidY(r.rect) - z.height / 2) withAttributes:a];
+    }
+}
+
 - (NSSize)relayout {
     rows_.clear();
     tree_ = TreeLayout();
@@ -80,12 +116,14 @@ static NSSize tree_text_size(const u16& t, TreeFont f) {
         });
         return NSMakeSize(tree_.w, tree_.h);
     }
-    label_rect_ = foot_rect_ = NSZeroRect;
+    label_rect_ = foot_rect_ = strip_rect_ = notice_rect_ = NSZeroRect;
+    if (!content_.notice.empty()) return [self relayoutNotice];
     const CGFloat row_h = std::ceil(main_font().ascender - main_font().descender) + kRowPad * 2 + 2;
     const CGFloat small_h = std::ceil(small_font().ascender - small_font().descender) + 4;
     const int first = [self firstOnPage];
     const int last = std::min(int(content_.cands.size()), first + std::max(1, content_.page_size));
     CGFloat w = 60;
+    if (!content_.strip.empty()) w = std::max(w, text_width(ns(content_.strip), small_font()) + kSide * 2);
     for (auto& h : content_.head) w = std::max(w, text_width(ns(h), main_font()) + kSide * 2);
     if (!content_.head.empty() && content_.head_label) w = std::max(w, text_width(content_.head_label, small_font()) + kSide * 2);
     for (int i = first; i < last; i++) {
@@ -96,15 +134,19 @@ static NSSize tree_text_size(const u16& t, TreeFont f) {
     }
     w = std::min(w, kMaxWidth);
     CGFloat y = kPad;
+    if (!content_.strip.empty()) {
+        strip_rect_ = NSMakeRect(kPad + kSide, y, w - kSide * 2 + 1, small_h);
+        y += small_h;
+    }
     if (!content_.head.empty()) {
         if (content_.head_label) {
             label_rect_ = NSMakeRect(kPad + kSide, y, w - kSide * 2, small_h);
             y += small_h;
         }
-        for (size_t i = 0; i < content_.head.size(); i++, y += row_h) rows_.push_back({NSMakeRect(kPad, y, w, row_h), int(i), true});
+        for (size_t i = 0; i < content_.head.size(); i++, y += row_h) rows_.push_back({NSMakeRect(kPad, y, w, row_h), int(i), RowKind::Head});
         if (last > first) y += 5;   // 区切りの線の分
     }
-    for (int i = first; i < last; i++, y += row_h) rows_.push_back({NSMakeRect(kPad, y, w, row_h), i, false});
+    for (int i = first; i < last; i++, y += row_h) rows_.push_back({NSMakeRect(kPad, y, w, row_h), i, RowKind::Cand});
     if ([self footText].length) {
         foot_rect_ = NSMakeRect(kPad + kSide, y + 1, w - kSide * 2, small_h);
         y += small_h + 1;
@@ -210,16 +252,28 @@ static void tree_text(const u16& t, TreeFont f, CGFloat x, CGFloat mid_y, NSColo
     [bg fill];
     [NSColor.separatorColor setStroke];
     [bg stroke];
+    if (!content_.notice.empty()) {
+        [self drawNotice];
+        return;
+    }
+    if (!NSIsEmptyRect(strip_rect_)) {
+        NSMutableDictionary* a = [attrs(small_font(), NSColor.secondaryLabelColor) mutableCopy];
+        NSMutableParagraphStyle* p = [[NSMutableParagraphStyle alloc] init];
+        p.lineBreakMode = NSLineBreakByTruncatingHead;   // 長ければ、打っている末尾のほうを見せる
+        a[NSParagraphStyleAttributeName] = p;
+        [ns(content_.strip) drawInRect:strip_rect_ withAttributes:a];
+    }
     if (!NSIsEmptyRect(label_rect_)) [content_.head_label drawInRect:label_rect_ withAttributes:attrs(small_font(), NSColor.secondaryLabelColor)];
     const int first = [self firstOnPage];
     bool prev_head = false;
     for (const Row& r : rows_) {
-        if (prev_head && !r.head) {
+        const bool head = r.kind == RowKind::Head;
+        if (prev_head && !head) {
             [NSColor.separatorColor setFill];
             NSRectFillUsingOperation(NSMakeRect(kPad, r.rect.origin.y - 3, r.rect.size.width, 1), NSCompositingOperationSourceOver);
         }
-        prev_head = r.head;
-        const bool sel = r.index == (r.head ? content_.head_sel : content_.sel);
+        prev_head = head;
+        const bool sel = r.index == (head ? content_.head_sel : content_.sel);
         if (sel) {
             [NSColor.selectedContentBackgroundColor setFill];
             [[NSBezierPath bezierPathWithRoundedRect:r.rect xRadius:5 yRadius:5] fill];
@@ -228,7 +282,7 @@ static void tree_text(const u16& t, TreeFont f, CGFloat x, CGFloat mid_y, NSColo
         NSColor* dim = sel ? NSColor.alternateSelectedControlTextColor : NSColor.secondaryLabelColor;
         NSRect t = NSInsetRect(r.rect, kSide, kRowPad);
         const CGFloat small_y = r.rect.origin.y + (r.rect.size.height - (small_font().ascender - small_font().descender)) / 2;
-        if (!r.head) {
+        if (!head) {
             [[NSString stringWithFormat:@"%d", r.index - first + 1] drawAtPoint:NSMakePoint(t.origin.x, small_y)
                                                                  withAttributes:attrs(small_font(), dim)];
             t.origin.x += kNumWidth;
@@ -241,7 +295,7 @@ static void tree_text(const u16& t, TreeFont f, CGFloat x, CGFloat mid_y, NSColo
             }
         }
         t.size.width += 1;   // 幅の丸めで末尾が … にならないように
-        [ns(r.head ? content_.head[size_t(r.index)] : content_.cands[size_t(r.index)]) drawInRect:t withAttributes:attrs(main_font(), fg)];
+        [ns(head ? content_.head[size_t(r.index)] : content_.cands[size_t(r.index)]) drawInRect:t withAttributes:attrs(main_font(), fg)];
     }
     if (!NSIsEmptyRect(foot_rect_)) [[self footText] drawInRect:foot_rect_ withAttributes:attrs(small_font(), NSColor.secondaryLabelColor)];
 }
@@ -257,7 +311,7 @@ static void tree_text(const u16& t, TreeFont f, CGFloat x, CGFloat mid_y, NSColo
     for (const Row& r : rows_) {
         if (!NSPointInRect(p, r.rect)) continue;
         const int index = r.index;   // 呼んだ先で窓の中身が変わるので、写してから呼ぶ
-        auto f = r.head ? on_head_ : on_cand_;
+        auto f = r.kind == RowKind::Head ? on_head_ : r.kind == RowKind::Button ? on_notice_ : on_cand_;
         if (f) f(index);
         return;
     }
@@ -298,12 +352,13 @@ void CandPanel::set_theme(const std::string& theme) {
 }
 
 void CandPanel::show(const void* owner, const PanelContent& c, NSRect line, NSInteger level, std::function<void(int)> on_cand,
-                     std::function<void(int)> on_head) {
+                     std::function<void(int)> on_head, std::function<void(int)> on_notice) {
     owner_ = owner;
     ShuntiCandView* v = static_cast<ShuntiCandView*>(panel_.contentView);
     v->content_ = c;
     v->on_cand_ = std::move(on_cand);
     v->on_head_ = std::move(on_head);
+    v->on_notice_ = std::move(on_notice);
     NSSize size = [v relayout];
     const bool tree = [v isTree];
 

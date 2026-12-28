@@ -14,6 +14,7 @@ namespace shunti {
 namespace mac {
 
 std::filesystem::path data_dir();   // アプリの Contents/Resources ($SHUNTI_DATA_DIR があればそこ)
+std::filesystem::path layouts_dir();   // 配ったキー配列の表 ($SHUNTI_LAYOUTS_DIR があればそこ)
 
 struct Core {
     Converter conv;
@@ -42,6 +43,7 @@ private:
     size_t model_size_ = 0;
     std::string model_file_;
     bool applied_ = false;
+    bool cand_tree_ = true;
     void refresh_romaji();
     std::vector<std::pair<u16, u16>> romaji_;
     std::filesystem::file_time_type romaji_stamp_{};

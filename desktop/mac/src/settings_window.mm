@@ -2,7 +2,9 @@
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -12,6 +14,8 @@
 #include "../../core/settings.h"
 #include "../../core/store.h"
 #include "../../core/text.h"
+#include "defaults.h"
+#include "layout_input.h"
 #include "user_dir.h"
 
 using namespace shunti;
@@ -39,6 +43,19 @@ NSString* pos_label(const UserDict::Entry& e) {
     return e.pos == "verb" ? @"動詞 (五段)" : ns(e.pos);
 }
 
+// 配ったキー配列の表: 設定アプリは ShuntiIME.app/Contents/Applications の中にある
+fs::path layouts_dir() {
+    if (const char* e = getenv("SHUNTI_LAYOUTS_DIR"); e && *e) return e;
+    return fs::path(NSBundle.mainBundle.bundlePath.fileSystemRepresentation).parent_path().parent_path() / "Resources" / "layouts";
+}
+
+// ユーザー辞書の一覧で見ている所
+struct DictScope {
+    enum Kind { All, Loose, Pack, Extra } kind = All;
+    std::string name;   // Pack のとき
+    bool operator==(const DictScope& o) const { return kind == o.kind && name == o.name; }
+};
+
 }  // namespace
 
 // 部品と、変えたときにすること
@@ -65,18 +82,25 @@ NSString* pos_label(const UserDict::Entry& e) {
     NSSearchField* search_;
     NSTextField *reading_, *word_, *count_;
     NSPopUpButton* pos_;
+    std::vector<DictScope> scopes_;        // 見る所 (scope_ の項目ごと)
+    std::string new_pack_;                 // 作ったばかりで、まだ語の無いパック
+    NSPopUpButton* scope_;
+    NSButton *remove_, *move_, *rename_, *delete_pack_, *add_;
+    std::vector<shunti::mac::LayoutInfo> layouts_;
 }
 
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     dir_ = shunti::mac::user_dir();
     load_settings(dir_ / "settings.json", s_);
+    s_.cand_tree = shunti::mac::cand_tree_on(dir_, s_);
     dict_ = std::make_unique<UserDict>(dir_ / "userdict.json");
     dict_->refresh();
     targets_ = [NSMutableArray array];
 
     _tabs = [[NSTabView alloc] init];
     [self addTab:@"入力と変換" view:[self generalView]];
+    [self addTab:@"キー配列と詳細" view:[self advancedView]];
     [self addTab:@"ユーザー辞書" view:[self dictView]];
     [self addTab:@"学習" view:[self learnView]];
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 600)
@@ -243,6 +267,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
     grid.rowSpacing = 8;
     NSArray* checks = @[
         [self check:@"入力中も変換候補を表示する" value:&s->live],
+        [self check:@"ライブ変換のとき、打った読みを候補の窓に出す" value:&s->typed_strip],
         [self check:@"変換候補をツリー状に表示する" value:&s->cand_tree],
         [self check:@"変換する範囲を直近の文字に絞る (軽量化)" value:&s->live_commit],
         [self check:@"何も入力していないときのスペースを全角にする" value:&s->space_fullwidth],
@@ -257,11 +282,73 @@ static NSStackView* row(NSArray<NSView*>* views) {
     return column(@[ grid, column(checks, 7), note(@"次に入力を始めたときから反映されます。") ], 18);
 }
 
+// ---------------------------------------------------------------- キー配列と詳細
+
+static NSString* layout_note(const std::vector<shunti::mac::LayoutInfo>& list, const std::string& id) {
+    for (const auto& l : list) {
+        if (l.id != id) continue;
+        NSString* kind = l.kind == Layout::Kind::Letters  ? @"英字の位置を入れ替えて、ローマ字で打ちます。"
+                         : l.kind == Layout::Kind::Romaji ? @"ローマ字の綴りを足します。"
+                         : l.kind == Layout::Kind::Kana   ? @"かなを直接打ちます。"
+                                                          : @"同時押しでかなを打ちます。";
+        return l.author.empty() ? kind : [kind stringByAppendingFormat:@"作者: %@", ns(l.author)];
+    }
+    return @"ふつうのローマ字入力です。";
+}
+
+- (NSView*)advancedView {
+    Settings* s = &s_;
+    layouts_ = shunti::mac::list_layouts(dir_, layouts_dir());
+    NSMutableArray* names = [NSMutableArray arrayWithObject:@"ローマ字 (標準)"];
+    int now = 0;
+    for (size_t i = 0; i < layouts_.size(); i++) {
+        NSString* n = ns(layouts_[i].name);
+        [names addObject:[names containsObject:n] ? [n stringByAppendingFormat:@" [%@]", ns(layouts_[i].id)] : n];   // 同じ名前は 1 つにまとめられてしまう
+        if (layouts_[i].id == s->layout) now = int(i) + 1;
+    }
+    NSTextField* about = note(layout_note(layouts_, s->layout));
+    __weak ShuntiSettingsController* weak = self;
+    NSPopUpButton* layout = [self popup:names selected:now set:[weak, s, about](int i) {
+        ShuntiSettingsController* me = weak;
+        if (!me) return;
+        s->layout = i > 0 ? me->layouts_[size_t(i - 1)].id : "";
+        about.stringValue = layout_note(me->layouts_, s->layout);
+    }];
+    NSPopUpButton* thumbs = [self popup:@[ @"英数・かな", @"英数・スペース", @"スペース・かな" ] selected:std::clamp(s->layout_thumbs, 0, 2)
+                                    set:[s](int i) { s->layout_thumbs = i; }];
+    NSPopUpButton* numpad = [self popup:@[ @"半角", @"数字の設定に合わせる", @"全角", @"直接入力 (すぐ確定)" ] selected:std::clamp(s->numpad, 0, 3)
+                                    set:[s](int i) { s->numpad = i; }];
+    NSPopUpButton* date = [self popup:@[ @"決めない (いつもの並び)", @"2026年1月7日", @"2026年1月7日(木)", @"1月7日", @"1月7日(木)", @"1月7日(木曜日)", @"1/7",
+                                         @"1/7(木)", @"2026/1/7", @"2026-1-7", @"令和8年1月7日", @"令和8年1月7日(木)", @"20260107", @"260107" ]
+                             selected:std::clamp(s->date_top, -1, 12) + 1
+                                  set:[s](int i) { s->date_top = i - 1; }];
+    auto label = [](NSString* t) { return [NSTextField labelWithString:t]; };
+    auto form = [](NSArray* rows) {
+        NSGridView* g = [NSGridView gridViewWithViews:rows];
+        [g columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+        g.rowAlignment = NSGridRowAlignmentFirstBaseline;
+        g.rowSpacing = 8;
+        return g;
+    };
+    return column(@[
+        column(@[ form(@[ @[ label(@"キー配列:"), layout ], @[ label(@"親指キー:"), thumbs ] ]), about,
+                  [self check:@"親指キーを押したまま続けて打つ (連続シフト)" value:&s->layout_continuous],
+                  [self check:@"親指キーだけを押したら、本来のキーとして使う" value:&s->layout_thumb_tap],
+                  [self check:@"押しっぱなしで文字を繰り返す" value:&s->layout_repeat],
+                  note(@"親指キーは NICOLA などの親指シフトの配列で使います。自分の配列は、保存先のフォルダに layout_名前.tsv を置くと、次に設定を開いたときに選べます。") ], 7),
+        column(@[ form(@[ @[ label(@"テンキー:"), numpad ], @[ label(@"日付の候補の先頭:"), date ] ]),
+                  [self check:@"日付の曜日のカッコを全角にする" value:&s->date_full_paren] ], 7),
+        note(@"次に入力を始めたときから反映されます。"),
+    ], 22);
+}
+
 // ---------------------------------------------------------------- ユーザー辞書
 
 - (NSView*)dictView {
     __weak ShuntiSettingsController* weak = self;
     search_ = [[NSSearchField alloc] init];
+    scope_ = [[NSPopUpButton alloc] init];
+    [self on:scope_ action:[weak] { [weak fillTable]; }];
     search_.placeholderString = @"読みか単語で探す";
     search_.delegate = self;
     count_ = [NSTextField labelWithString:@""];
@@ -270,7 +357,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
     table_ = [[NSTableView alloc] init];
     table_.allowsMultipleSelection = YES;
     table_.usesAlternatingRowBackgroundColors = YES;
-    for (NSArray* c in @[ @[ @"reading", @"読み", @170 ], @[ @"word", @"単語", @180 ], @[ @"pos", @"品詞", @110 ] ]) {
+    for (NSArray* c in @[ @[ @"reading", @"読み", @140 ], @[ @"word", @"単語", @150 ], @[ @"pos", @"品詞", @90 ], @[ @"pack", @"パック", @80 ] ]) {
         NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:c[0]];
         col.title = c[1];
         col.width = [c[2] doubleValue];
@@ -290,19 +377,29 @@ static NSStackView* row(NSArray<NSView*>* views) {
     word_.placeholderString = @"単語";
     pos_ = [[NSPopUpButton alloc] init];
     for (const PosItem& p : pos_items()) [pos_ addItemWithTitle:p.label];
-    NSButton* add = [self button:@"追加" action:[weak] { [weak addWord]; }];
-    NSStackView* form = row(@[ reading_, word_, pos_, add ]);
+    add_ = [self button:@"追加" action:[weak] { [weak addWord]; }];
+    NSStackView* form = row(@[ reading_, word_, pos_, add_ ]);
+    remove_ = [self button:@"選んだ語を削除" action:[weak] { [weak removeWords]; }];
+    move_ = [self button:@"選んだ語を移す…" action:[weak] { [weak moveWords]; }];
+    rename_ = [self button:@"名前を変える…" action:[weak] { [weak renamePack]; }];
+    delete_pack_ = [self button:@"パックを消す…" action:[weak] { [weak deletePack]; }];
     NSStackView* tools = row(@[
-        [self button:@"選んだ語を削除" action:[weak] { [weak removeWords]; }],
+        remove_, move_,
         [self button:@"ファイルから登録…" action:[weak] { [weak importWords]; }],
         [self button:@"書き出す…" action:[weak] { [weak exportWords]; }],
     ]);
-    NSStackView* top = row(@[ search_, count_ ]);
-    NSStackView* v = column(@[ top, scroll, form, tools,
-                               note(@"動詞・形容詞は終止形で登録します。MS-IME の一覧 (.txt)、Google 日本語入力の書き出し、CSV を読み込めます。") ], 10);
+    NSStackView* top = row(@[ scope_, search_, count_ ]);
+    NSStackView* packs = row(@[
+        [self button:@"新しいパック…" action:[weak] { [weak newPack]; }],
+        rename_, delete_pack_,
+        [self button:@"追加の辞書のフォルダを開く" action:[weak] { [weak openExtra]; }],
+    ]);
+    NSStackView* v = column(@[ top, packs, scroll, form, tools,
+                               note(@"動詞・形容詞は終止形で登録します。MS-IME の一覧 (.txt)、Google 日本語入力の書き出し、CSV を読み込めます。追加の辞書のフォルダに置いた .json は、読むだけの辞書として変換に使います。") ], 10);
     [NSLayoutConstraint activateConstraints:@[
-        [search_.widthAnchor constraintEqualToConstant:240],
-        [scroll.heightAnchor constraintEqualToConstant:330],
+        [search_.widthAnchor constraintEqualToConstant:190],
+        [scope_.widthAnchor constraintLessThanOrEqualToConstant:210],
+        [scroll.heightAnchor constraintEqualToConstant:300],
         [scroll.widthAnchor constraintEqualToAnchor:v.widthAnchor],
         [form.widthAnchor constraintEqualToAnchor:v.widthAnchor],
         [reading_.widthAnchor constraintEqualToAnchor:word_.widthAnchor],
@@ -310,17 +407,63 @@ static NSStackView* row(NSArray<NSView*>* views) {
     return v;
 }
 
-- (void)reloadDict {
+- (DictScope)scope {
+    const NSInteger i = scope_.indexOfSelectedItem;
+    return i >= 0 && size_t(i) < scopes_.size() ? scopes_[size_t(i)] : DictScope{};
+}
+
+// 登録・取り込みを入れるパック (パックを見ているとき以外は未収録)
+- (std::string)targetPack {
+    const DictScope s = [self scope];
+    return s.kind == DictScope::Pack ? s.name : std::string();
+}
+
+- (std::vector<std::string>)packNames {
+    std::vector<std::string> names = dict_->packs();
+    if (!new_pack_.empty() && std::find(names.begin(), names.end(), new_pack_) == names.end()) names.push_back(new_pack_);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+- (void)reloadDict { [self reloadDictAt:[self scope]]; }
+
+- (void)reloadDictAt:(DictScope)keep {
+    scopes_.clear();
+    [scope_ removeAllItems];
+    auto add = [&](DictScope s, NSString* title) {
+        size_t n = s.kind == DictScope::Extra ? dict_->extra_entries().size() : 0;
+        if (s.kind != DictScope::Extra)
+            for (const auto& e : dict_->entries()) n += s.kind == DictScope::All || e.pack == s.name;   // 未収録は名前が空
+        scopes_.push_back(s);
+        // addItemWithTitle は同じ表示の項目を 1 つにまとめるので、メニューに直接足す
+        [scope_.menu addItem:[[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"%@ (%zu)", title, n] action:nil keyEquivalent:@""]];
+    };
+    add({DictScope::All, ""}, @"すべて");
+    add({DictScope::Loose, ""}, @"未収録");
+    for (const auto& n : [self packNames]) add({DictScope::Pack, n}, ns(n));
+    if (!dict_->extra_entries().empty()) add({DictScope::Extra, ""}, @"追加の辞書 (読むだけ)");
+    const auto it = std::find(scopes_.begin(), scopes_.end(), keep);
+    [scope_ selectItemAtIndex:it == scopes_.end() ? 0 : it - scopes_.begin()];
+    [self fillTable];
+}
+
+- (void)fillTable {
     const u16 q = to_u16(search_.stringValue);
+    const DictScope s = [self scope];
     shown_.clear();
-    for (const auto& e : dict_->entries())
+    for (const auto& e : s.kind == DictScope::Extra ? dict_->extra_entries() : dict_->entries()) {
+        if ((s.kind == DictScope::Loose || s.kind == DictScope::Pack) && e.pack != s.name) continue;
         if (q.empty() || e.reading.find(q) != u16::npos || e.word.find(q) != u16::npos) shown_.push_back(e);
+    }
     count_.stringValue = [NSString stringWithFormat:@"%zu 語", shown_.size()];
     [table_ reloadData];
+    const bool extra = s.kind == DictScope::Extra;
+    remove_.enabled = move_.enabled = add_.enabled = !extra;
+    rename_.enabled = delete_pack_.enabled = s.kind == DictScope::Pack;
 }
 
 - (void)controlTextDidChange:(NSNotification*)n {
-    if (n.object == search_) [self reloadDict];
+    if (n.object == search_) [self fillTable];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)t { return NSInteger(shown_.size()); }
@@ -330,12 +473,104 @@ static NSStackView* row(NSArray<NSView*>* views) {
     const auto& e = shown_[size_t(r)];
     if ([c.identifier isEqualToString:@"reading"]) return ns(e.reading);
     if ([c.identifier isEqualToString:@"word"]) return ns(e.word);
+    if ([c.identifier isEqualToString:@"pack"]) return e.pack.empty() ? @"" : ns(e.pack);
     return pos_label(e);
+}
+
+- (std::vector<std::pair<u16, u16>>)selectedWords {
+    std::vector<std::pair<u16, u16>> items;
+    NSIndexSet* rows = table_.selectedRowIndexes;
+    for (NSUInteger i = rows.firstIndex; i != NSNotFound; i = [rows indexGreaterThanIndex:i])
+        if (i < shown_.size()) items.emplace_back(shown_[i].reading, shown_[i].word);
+    return items;
+}
+
+// 名前を 1 行で聞く。空のまま・取り消したときは then を呼ばない
+- (void)ask:(NSString*)message value:(NSString*)value then:(void (^)(std::string))then {
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = message;
+    NSTextField* f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
+    f.stringValue = value;
+    a.accessoryView = f;
+    [a addButtonWithTitle:@"OK"];
+    [a addButtonWithTitle:@"キャンセル"];
+    a.window.initialFirstResponder = f;
+    [a beginSheetModalForWindow:_window
+              completionHandler:^(NSModalResponse r) {
+                  NSString* t = [f.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                  if (r == NSAlertFirstButtonReturn && t.length) then(t.UTF8String);
+              }];
+}
+
+- (void)newPack {
+    [self ask:@"新しいパックの名前" value:@"" then:^(std::string name) {
+        self->new_pack_ = name;
+        [self reloadDictAt:DictScope{DictScope::Pack, name}];
+    }];
+}
+
+- (void)renamePack {
+    const DictScope s = [self scope];
+    if (s.kind != DictScope::Pack) return;
+    [self ask:@"パックの新しい名前" value:ns(s.name) then:^(std::string name) {
+        if (name == s.name) return;
+        if (self->new_pack_ == s.name) self->new_pack_ = name;
+        self->dict_->rename_pack(s.name, name);
+        [self reloadDictAt:DictScope{DictScope::Pack, name}];
+    }];
+}
+
+- (void)deletePack {
+    const DictScope s = [self scope];
+    if (s.kind != DictScope::Pack) return;
+    NSAlert* a = [[NSAlert alloc] init];
+    a.alertStyle = NSAlertStyleWarning;
+    a.messageText = [NSString stringWithFormat:@"パック「%@」を消しますか？", ns(s.name)];
+    a.informativeText = @"「語は残す」を選ぶと、中の語は未収録に戻ります。語も消すと、元に戻せません。";
+    [a addButtonWithTitle:@"語は残す"];
+    [a addButtonWithTitle:@"語も消す"].hasDestructiveAction = YES;
+    [a addButtonWithTitle:@"キャンセル"];
+    [a beginSheetModalForWindow:_window
+              completionHandler:^(NSModalResponse r) {
+                  if (r != NSAlertFirstButtonReturn && r != NSAlertSecondButtonReturn) return;
+                  if (self->new_pack_ == s.name) self->new_pack_.clear();
+                  self->dict_->remove_pack(s.name, r == NSAlertSecondButtonReturn);
+                  [self reloadDictAt:DictScope{}];
+              }];
+}
+
+- (void)moveWords {
+    const auto items = [self selectedWords];
+    if (items.empty()) return;
+    NSMenu* m = [[NSMenu alloc] init];
+    auto add = [&](NSString* title, std::string pack) {
+        NSMenuItem* i = [[NSMenuItem alloc] initWithTitle:title action:@selector(fire:) keyEquivalent:@""];
+        ShuntiControlTarget* t = [[ShuntiControlTarget alloc] init];
+        __weak ShuntiSettingsController* weak = self;
+        t->action_ = [weak, items, pack] { [weak move:items to:pack]; };
+        i.target = t;
+        i.representedObject = t;   // target は弱い参照なので、メニューがある間は持っておく
+        [m addItem:i];
+    };
+    add(@"未収録", "");
+    for (const auto& n : [self packNames]) add(ns(n), n);
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, move_.bounds.size.height + 4) inView:move_];
+}
+
+- (void)move:(const std::vector<std::pair<u16, u16>>&)items to:(const std::string&)pack {
+    dict_->move_to_pack(items, pack);
+    [self reloadDict];
+}
+
+- (void)openExtra {
+    std::error_code ec;
+    fs::create_directories(dict_->extra_dir(), ec);
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:ns(dict_->extra_dir().string())]];
 }
 
 - (void)addWord {
     const PosItem& p = pos_items()[size_t(pos_.indexOfSelectedItem)];
-    const std::string err = dict_->add(to_u16(reading_.stringValue), to_u16(word_.stringValue), p.pos, p.group);
+    const std::string err = dict_->add(to_u16(reading_.stringValue), to_u16(word_.stringValue), p.pos, p.group, [self targetPack]);
     if (!err.empty()) return [self alert:@"登録できませんでした。" info:ns(err)];
     reading_.stringValue = word_.stringValue = @"";
     [self reloadDict];
@@ -343,10 +578,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
 }
 
 - (void)removeWords {
-    std::vector<std::pair<u16, u16>> items;
-    NSIndexSet* rows = table_.selectedRowIndexes;
-    for (NSUInteger i = rows.firstIndex; i != NSNotFound; i = [rows indexGreaterThanIndex:i])
-        if (i < shown_.size()) items.emplace_back(shown_[i].reading, shown_[i].word);
+    const auto items = [self selectedWords];
     if (items.empty()) return;
     dict_->remove_many(items);
     [table_ deselectAll:nil];
@@ -365,7 +597,7 @@ static NSStackView* row(NSArray<NSView*>* views) {
                                     ?: [NSString stringWithContentsOfURL:p.URL encoding:NSShiftJISStringEncoding error:nil];
                   dispatch_async(dispatch_get_main_queue(), ^{   // 前のシートが閉じてから知らせる
                       if (!t) return [self alert:@"ファイルを開けませんでした。" info:@""];
-                      const auto res = self->dict_->import_text(to_u16(t));
+                      const auto res = self->dict_->import_text(to_u16(t), [self targetPack]);
                       NSMutableString* bad = [NSMutableString string];
                       for (size_t i = 0; i < res.second.size() && i < 10; i++) [bad appendFormat:@"%@\n", ns(res.second[i])];
                       if (res.second.size()) [bad insertString:[NSString stringWithFormat:@"登録できなかった行 (%zu):\n", res.second.size()] atIndex:0];
@@ -377,13 +609,22 @@ static NSStackView* row(NSArray<NSView*>* views) {
 
 - (void)exportWords {
     NSSavePanel* p = [NSSavePanel savePanel];
-    p.nameFieldStringValue = @"shunti-ime-dict.txt";
-    p.allowedContentTypes = @[ UTTypePlainText ];
+    const DictScope s = [self scope];
+    p.nameFieldStringValue = s.kind == DictScope::Pack ? [ns(s.name) stringByAppendingString:@".txt"] : @"shunti-ime-dict.txt";
+    p.allowedContentTypes = @[ UTTypePlainText, UTTypeCommaSeparatedText ];
+    NSPopUpButton* format = [[NSPopUpButton alloc] init];
+    [format addItemsWithTitles:@[ @"Google 日本語入力 / Mozc", @"MS-IME", @"CSV" ]];
+    NSStackView* box = row(@[ [NSTextField labelWithString:@"形式:"], format ]);
+    box.edgeInsets = NSEdgeInsetsMake(8, 16, 8, 16);
+    box.frame = NSMakeRect(0, 0, box.fittingSize.width, box.fittingSize.height);
+    p.accessoryView = box;
     [p beginSheetModalForWindow:_window
               completionHandler:^(NSModalResponse r) {
                   if (r != NSModalResponseOK) return;
-                  // Google 日本語入力と同じ形 (UTF-8)
-                  const bool ok = write_file_atomic(p.URL.fileSystemRepresentation, self->dict_->export_bytes(UserDict::Format::Mozc, nullptr));
+                  static const UserDict::Format FORMATS[] = {UserDict::Format::Mozc, UserDict::Format::MsIme, UserDict::Format::Csv};
+                  // 見ている所だけを書き出す (すべて・追加の辞書を見ているときは全部。追加の辞書の語は入らない)
+                  const std::string* only = s.kind == DictScope::Loose || s.kind == DictScope::Pack ? &s.name : nullptr;
+                  const bool ok = write_file_atomic(p.URL.fileSystemRepresentation, self->dict_->export_bytes(FORMATS[format.indexOfSelectedItem], only));
                   if (!ok) dispatch_async(dispatch_get_main_queue(), ^{ [self alert:@"書き出せませんでした。" info:@"書き出し先を確認してください。"]; });
               }];
 }
@@ -427,6 +668,9 @@ static NSStackView* row(NSArray<NSView*>* views) {
     NSString* v = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
     return column(@[
         column(@[ [self check:@"学習を一時的に止める" value:&s_.private_mode],
+                  [self check:@"未知語を覚える" value:&s_.learn_unknown_words],
+                  [self check:@"読みを推し量って覚える" value:&s_.infer_readings],
+                  note(@"辞書に無い語を、断片から組み立てて何度か確定すると覚えます。推し量った読みは、覚える前に候補の窓で確かめます。覚えた語はユーザー辞書の「未知語」パックに入ります。"),
                   [self check:@"AI学習を使う" value:&s_.ai_learn],
                   note(@"AI学習は、確定した文からこの Mac の中で変換を育てます。学習した内容を外に送ることはありません。") ], 7),
         row(@[ [NSTextField labelWithString:@"最近の学習を取り消す:"], span, recent ]),
