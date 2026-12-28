@@ -103,7 +103,7 @@ struct DictScope {
     [self addTab:@"キー配列と詳細" view:[self advancedView]];
     [self addTab:@"ユーザー辞書" view:[self dictView]];
     [self addTab:@"学習" view:[self learnView]];
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 600)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 600)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
